@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controller Wake</title>
+<style>
+  :root { --bg:#14171c; --card:#1d222a; --line:#2c333d; --text:#e6e9ee; --mute:#8b95a5;
+          --accent:#4c8dff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f5b84b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 90px; }
+  h1 { font-size:22px; margin:6px 0 2px; }
+  .sub { color:var(--mute); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:14px; }
+  h2 { font-size:15px; margin:0 0 12px; letter-spacing:.2px; }
+  label { display:block; font-size:13px; color:var(--mute); margin:12px 0 4px; }
+  input, select { width:100%; background:#12161b; color:var(--text); border:1px solid var(--line);
+                  border-radius:8px; padding:9px 10px; font:inherit; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  input[type=checkbox] { width:auto; }
+  .row { display:flex; gap:8px; align-items:end; } .row > * { flex:1; } .row > .fit { flex:0 0 auto; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  button { background:#2a323d; color:var(--text); border:1px solid var(--line); border-radius:8px;
+           padding:9px 14px; font:inherit; cursor:pointer; white-space:nowrap; }
+  button:hover { background:#344050; } button:disabled { opacity:.5; cursor:wait; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  a { color:var(--accent); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 2px; }
+  .chip { padding:8px 16px; border-radius:20px; }
+  .chip.on { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:12px; font-size:12px; background:#2a323d; }
+  .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
+  .status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .hint { color:var(--mute); font-size:12.5px; margin:6px 0 0; }
+  .ctrl { display:flex; align-items:center; gap:10px; padding:10px 12px; margin-bottom:8px;
+          background:#12161b; border:1px solid var(--line); border-radius:8px; }
+  .ctrl .who { flex:1; min-width:0; } .ctrl .who b { display:block; overflow:hidden; text-overflow:ellipsis; }
+  .ctrl .who span { color:var(--mute); font:12px ui-monospace,Consolas,monospace; }
+  code, pre { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }
+  pre { background:#0e1115; border:1px solid var(--line); border-radius:8px; padding:10px; margin:8px 0 0;
+        max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+  .cmd { display:flex; gap:8px; margin-top:8px; } .cmd pre { flex:1; margin:0; max-height:none; }
+  .bar { position:fixed; left:0; right:0; bottom:0; background:#171b21ee; border-top:1px solid var(--line);
+         padding:12px 16px; display:flex; justify-content:center; gap:12px; align-items:center; }
+  #toast { min-width:200px; max-width:60vw; color:var(--mute); }
+  #toast.ok { color:var(--ok); } #toast.bad { color:var(--bad); }
+  /* checklist */
+  .chk { border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:8px; background:#12161b;
+         padding:10px 12px; margin-bottom:8px; }
+  .chk.ok { border-left-color:var(--ok); } .chk.manual { border-left-color:var(--accent); }
+  .chk-head { display:flex; gap:10px; align-items:baseline; }
+  .chk-head .icon { width:18px; text-align:center; font-weight:700; }
+  .chk.ok .icon { color:var(--ok); } .chk.todo .icon { color:var(--warn); } .chk.manual .icon { color:var(--accent); }
+  .chk-head b { flex:1; } .tag { font-size:11px; color:var(--mute); border:1px solid var(--line); border-radius:10px; padding:0 8px; }
+  .chk-body { margin:6px 0 0 28px; }
+  .chk-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:8px; }
+  .chk label.tick { display:flex; gap:8px; align-items:center; margin:0; font-size:13.5px; color:var(--text); }
+  details { margin-top:8px; } summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  ol { margin:6px 0 0 18px; padding:0; } li { margin:4px 0; font-size:13.5px; }
+  .msg { margin-top:8px; font-size:13.5px; min-height:1.2em; } .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  .ctrl .who span { display:block; }
+  .tgroup { font-size:13px; margin:18px 0 4px; padding-top:10px; border-top:1px solid var(--line); color:var(--text); }
+  .trow { margin:10px 0 14px; } .trow .line { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .trow .name { flex:1 1 260px; font-size:14px; } .trow input { width:90px; }
+  .trow .rec { font-size:12.5px; color:var(--mute); } .trow .rec.changed { color:var(--warn); }
+  .trow button { padding:4px 10px; font-size:12.5px; }
+  label.tick { display:flex; gap:8px; align-items:center; margin:8px 0; font-size:14px; color:var(--text); }
+  button.danger { background:#5a2328; border-color:#7a3036; } button.danger:hover { background:#7a3036; }
+  .res { padding:6px 0; font-size:14px; } .res.ok b { color:var(--ok); } .res.bad b { color:var(--bad); }
+  @media (max-width:560px) { .grid { grid-template-columns:1fr; } }
+  button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #nav { display:none; }
+  /* Tablets, monitors and TVs: a side menu and one page at a time. Phones (narrow or short) keep the single list. */
+  @media (min-width:700px) and (min-height:500px) {
+    #app { display:grid; grid-template-columns:190px minmax(0,1fr); max-width:1500px; margin:0 auto; }
+    #nav { display:flex; flex-direction:column; gap:4px; position:sticky; top:0; align-self:start; padding:20px 0 0 14px; }
+    #nav button { text-align:left; background:transparent; border-color:transparent; white-space:normal; padding:11px 14px; }
+    #nav button:hover { background:#2a323d; }
+    #nav button.on { background:var(--accent); color:#fff; font-weight:600; }
+    #nav label { margin:18px 4px 4px; }
+    main { max-width:none; margin:0; width:100%; display:grid; gap:14px; align-content:start; align-items:start;
+           grid-template-columns:repeat(auto-fit, minmax(min(360px,100%), 1fr)); }
+    main > h1, main > .sub, main > #banner { grid-column:1 / -1; }
+    main > .sub { margin:-10px 0 4px; }
+    main > .card { margin:0; }
+    main > .off { display:none !important; }
+    main > [data-page=overview], main > [data-page=controllers], main > [data-page=timing], main > [data-page=log] { grid-column:1 / -1; }
+    #add-row { flex-wrap:wrap; }
+    #dev { flex:1 1 220px; min-width:220px; }
+    #checks { columns:340px; column-gap:10px; }
+    .chk { break-inside:avoid; }
+    .split { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(380px,100%), 1fr)); gap:0 28px; align-items:start; }
+    #timing-list { columns:400px; column-gap:32px; }
+    .tblock { break-inside:avoid; }
+    #log { max-height:70vh; min-height:300px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+<nav id="nav" aria-label="Sections">
+  <button data-go="overview">Overview</button>
+  <button data-go="controllers">Controllers</button>
+  <button data-go="tv">TV</button>
+  <button data-go="timing">Timing</button>
+  <button data-go="system">Access &amp; system</button>
+  <button data-go="log">Log</button>
+  <label for="size">Display size</label>
+  <select id="size">
+    <option value="">Automatic</option>
+    <option value="1">Normal</option>
+    <option value="1.3">Large</option>
+    <option value="1.6">Extra large (TV)</option>
+  </select>
+</nav>
+<main>
+  <div class="card" id="banner" style="display:none; border-color:var(--warn)">
+    <h2 style="color:var(--warn)">The background service is running an older version</h2>
+    <p class="hint" style="margin-top:0">This page is newer than the program behind it, so some buttons (like Scan and Pair) won't work until it is restarted.</p>
+    <div class="row" style="margin-top:10px"><button class="fit primary" id="restart">Restart it now</button><span id="restart-msg" class="hint"></span></div>
+    <div class="cmd"><pre>systemctl --user restart controller-wake.service</pre></div>
+    <p class="hint">If the button doesn't work, run that command in a terminal (or restart the PC), then reload this page.</p>
+  </div>
+  <h1>Controller Wake</h1>
+  <p class="sub">When a controller connects, wake this PC if needed, turn on the TV and switch to the right HDMI input.</p>
+
+  <section data-page="overview" class="card">
+    <h2>Status</h2>
+    <div class="status">
+      <span class="pill" id="st-watch">…</span>
+      <span class="pill" id="st-ctrl">Controllers: none</span>
+      <span class="pill" id="st-last">Last TV wake: never</span>
+      <span class="pill" id="st-resume">Last PC wake: never</span>
+    </div>
+  </section>
+
+  <section data-page="overview" class="card">
+    <div class="row" style="align-items:center">
+      <h2 id="chk-title" style="margin:0">Setup checklist</h2>
+      <button class="fit" id="chk-refresh">Recheck</button>
+    </div>
+    <p class="hint">Green items are done. “Do it for me” buttons run the step in this app; for the rest, open <i>Show steps</i> and follow the instructions.</p>
+    <div id="checks" style="margin-top:12px"></div>
+  </section>
+
+  <section data-page="controllers" class="card">
+    <h2>1. Controllers</h2>
+    <div class="split"><div>
+    <label for="adapter" style="margin-top:0">Bluetooth adapter</label>
+    <select id="adapter"></select>
+    <div class="msg" id="adapter-msg"></div>
+    <p class="hint">Use the USB Bluetooth adapter that came with the controller, plugged straight into a USB port on the back of the PC (HORI advises against USB hubs). The controller must be paired on this adapter.</p>
+    <p class="hint">Any controller below connecting turns on the TV.</p>
+    <div id="ctrl-list" style="margin-top:10px"></div>
+    </div><div>
+    <label for="dev">Add a controller</label>
+    <div class="row" id="add-row">
+      <select id="dev"><option value="">Loading…</option></select>
+      <button class="fit" id="dev-add">Pair &amp; add</button>
+      <button class="fit" id="dev-scan">Scan for controllers</button>
+    </div>
+    <div class="msg" id="ctrl-msg"></div>
+    <details open style="margin-top:6px"><summary>How to add a controller</summary>
+      <ol>
+        <li>Put the controller in Bluetooth pairing mode: per HORI's manual, hold the pairing button for 3 seconds.</li>
+        <li>Click <b>Scan for controllers</b> and wait about 8 seconds. Devices already paired with this PC are listed too.</li>
+        <li>Choose your controller in the list and click <b>Pair &amp; add</b>.</li>
+        <li>It then appears in the list at the top of this section. The green <b>Monitoring</b> note means the app is watching it. To confirm, switch the controller off and on: its line shows the time of the last event, and the Log says it connected.</li>
+      </ol></details>
+    <label for="mac">…or type a Bluetooth address</label>
+    <div class="row">
+      <input id="mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
+      <button class="fit" id="mac-add">Add</button>
+    </div>
+    </div></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="guide_switch" style="width:auto"> Pressing the Steam/Guide button also switches the TV to the PC's HDMI input (turning the TV on if it's off)</label>
+  </section>
+
+  <section data-page="tv" class="card">
+    <h2>2. TV connection</h2>
+    <label for="method" style="margin-top:0">How the app controls the TV</label>
+    <select id="method">
+      <option value="direct">Samsung TV directly (IP Remote) — no Home Assistant or SmartThings needed</option>
+      <option value="ha">Through Home Assistant</option>
+    </select>
+    <div id="direct-box">
+      <label for="samsung_ip">TV's IP address</label>
+      <div class="row"><input id="samsung_ip" placeholder="192.168.1.50" autocomplete="off"><button class="fit" id="tv-pair">Pair with TV</button></div>
+      <div class="msg" id="pair-msg"></div>
+      <p class="hint">First turn on <b>IP Remote</b> on the TV (Settings &gt; Connection &gt; Network &gt; Expert Settings). Pairing shows a prompt on the TV: choose Allow. Reserve the TV's address in your router so it doesn't change.</p>
+    </div>
+    <div id="ha-box">
+    <div class="grid">
+      <div><label for="ha_url">URL</label><input id="ha_url" placeholder="http://homeassistant.local:8123" autocomplete="off"></div>
+      <div><label for="ha_token">Long-lived access token</label><input id="ha_token" type="password" autocomplete="off"></div>
+    </div>
+    <p class="hint">The token can only be created by you in Home Assistant: see the checklist item “Connected to Home Assistant” for the steps. It is stored only on this machine and never shown again.</p>
+    <div class="row" style="margin-top:10px"><button class="fit" id="ha-test">Connect &amp; find media players</button><span id="ha-result" class="hint"></span></div>
+    </div>
+  </section>
+
+  <section data-page="tv" class="card">
+    <h2>3. TV</h2>
+    <div id="entity-box">
+    <label for="power_entity">TV to turn on</label>
+    <select id="power_entity"></select>
+    <label for="source_entity">Media player that switches the input</label>
+    <select id="source_entity"></select>
+    <p class="hint">For Samsung, use the SmartThings player here — it lists HDMI1, HDMI2… Leave on “same as the TV” if one player does both.</p>
+    <div class="row" style="margin-top:10px"><button class="fit" id="ent-refresh">Reload media players</button><span id="ent-result" class="hint"></span></div>
+    </div>
+
+    <label>HDMI input to switch to</label>
+    <div class="chips" id="chips"></div>
+    <div class="row">
+      <input id="source" list="sources" placeholder="e.g. HDMI2" autocomplete="off">
+      <button class="fit" id="src-refresh">Load inputs from TV</button>
+    </div>
+    <datalist id="sources"></datalist>
+    <p class="hint" id="src-hint">The TV must be on to list its inputs. You can also type a name.</p>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="sleep_off" style="width:auto"> Turn the TV off when this PC goes to sleep (only if the TV is on the PC's input)</label>
+
+    <div class="row" style="margin-top:14px; flex-wrap:wrap">
+      <button id="t-power">Test: turn on</button>
+      <button id="t-source">Test: switch input</button>
+      <button id="t-all">Test: both</button>
+    </div>
+  </section>
+
+  <section data-page="timing" class="card">
+    <h2>4. Timing</h2>
+    <p class="hint" style="margin-top:0">Every wait the app uses. The recommended values suit a Samsung TV, so leave them alone unless something is too slow or happens too soon. Press Save settings to apply changes.</p>
+    <div class="row" style="margin-top:10px"><button class="fit" id="timing-reset">Reset all to recommended</button><span id="timing-msg" class="hint"></span></div>
+    <div id="timing-list"></div>
+  </section>
+
+  <section data-page="system" class="card">
+    <h2>If the controller can't wake the PC</h2>
+    <p class="hint" style="margin-top:0">Some PCs or controllers can't wake from Bluetooth. Fallback: let Home Assistant wake the PC with Wake-on-LAN instead. The app still turns on the TV once the PC is awake.</p>
+    <ol>
+      <li>In the BIOS, enable Wake on LAN (sometimes “Power on by PCI-E” or “Resume by LAN”). The app can't change the BIOS.</li>
+      <li>Click the button below to switch on Wake-on-LAN for this PC's wired network connection.</li>
+      <li>In Home Assistant add this to <code>configuration.yaml</code> and restart it:</li>
+    </ol>
+    <div class="row" style="margin-top:10px"><button class="fit" id="wol-enable">Enable Wake-on-LAN on this PC</button><span id="wol-result" class="hint"></span></div>
+    <label for="wol-if">This PC's wired network adapter</label>
+    <select id="wol-if"></select>
+    <div class="cmd"><pre id="wol-yaml">…</pre><button class="fit" id="wol-copy">Copy</button></div>
+    <ol start="4"><li>Make an automation in Home Assistant that turns on <code>switch.steam_box</code> when your controller is detected (for example through a Bluetooth proxy or presence sensor in range). Only you can set that trigger up, because it depends on what hardware your Home Assistant has.</li></ol>
+  </section>
+
+  <section data-page="system" class="card">
+    <h2>Access from other devices on LAN</h2>
+    <p class="hint" style="margin-top:0" id="web-remote">You're using the app from another device. Access from other devices and uninstalling can only be changed on the PC itself.</p>
+    <div id="web-local">
+      <label class="tick"><input type="checkbox" id="web-lan"> Let other devices on my home network open this page</label>
+      <label for="web-pass">Password (at least 8 characters)</label>
+      <input id="web-pass" type="password" autocomplete="new-password">
+      <div class="row" style="margin-top:10px"><button class="fit" id="web-save">Apply</button></div>
+      <div class="msg" id="web-msg"></div>
+    </div>
+    <p class="hint">The connection is not encrypted, so use this only on a home network you trust, choose a password you don't use anywhere else, and don't forward port 8484 on your router.</p>
+  </section>
+
+  <section data-page="system" class="card" id="uninstall-card">
+    <h2>Uninstall</h2>
+    <p class="hint" style="margin-top:0">Removes the background service, menu entries and the app's installed files. Choose what else to remove:</p>
+    <label class="tick"><input type="checkbox" id="un-settings" checked> My settings, including the saved Home Assistant token</label>
+    <label class="tick"><input type="checkbox" id="un-rules" checked> The wake-from-sleep rule (asks for your password)</label>
+    <label class="tick"><input type="checkbox" id="un-linger"> Turn off “keep running without a login” (leave unticked if anything else you run relies on it)</label>
+    <label class="tick"><input type="checkbox" id="un-wol"> Put Wake-on-LAN back to the default (only if you used the fallback)</label>
+    <button class="danger" id="un-go" style="margin-top:8px">Uninstall Controller Wake…</button>
+    <div class="msg" id="un-msg"></div>
+    <details style="margin-top:8px"><summary>Uninstall by hand (if the button doesn't work)</summary>
+      <p class="hint">Run these in a terminal. The last line removes the wake-from-sleep rule and needs your password.</p>
+      <div class="cmd"><pre>systemctl --user disable --now controller-wake.service
+rm -f ~/.config/systemd/user/controller-wake.service
+rm -rf ~/.local/share/controller-wake
+rm -f ~/.local/share/applications/controller-wake.desktop
+rm -rf ~/.config/controller-wake    # optional: also deletes your saved settings and token
+sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
+    </details>
+  </section>
+
+  <section data-page="log" class="card">
+    <h2>Log</h2>
+    <pre id="log">…</pre>
+  </section>
+</main>
+</div>
+
+<div class="bar"><span id="toast"></span><button class="primary" id="save">Save settings</button></div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const UI_VERSION = '19';
+const FIELDS = {
+  adapter:['controller','adapter'],
+  ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],
+  power_entity:['tv','power_entity'], source_entity:['tv','source_entity'],
+  source:['tv','source'],
+  method:['tv','method'], samsung_ip:['samsung','ip'],
+};
+const DIRECT_INPUTS = ['HDMI1', 'HDMI2', 'HDMI3', 'HDMI4'];
+const isDirect = () => $('method').value === 'direct';
+let watcherOk = false;     // Bluetooth listener running?
+let events = {};           // mac -> {state, time}
+let adapters = [];          // Bluetooth adapters found on this PC
+let allDevices = [];        // devices BlueZ knows, across all adapters
+let adaptersLoaded = false;
+let controllers = [];      // [{mac, name}]
+let connected = {};        // mac -> bool, from the watcher
+let entities = [];
+let entitiesLoaded = false;
+let lastHdmi = [];
+let openState = {};        // checklist id -> <details> open?
+
+async function api(path, body) {
+  const r = await fetch(path, {method: body === undefined ? 'GET' : 'POST',
+    headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+let toastTimer;
+function toast(msg, kind) {
+  const t = $('toast'); t.textContent = msg; t.className = kind || '';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.textContent = ''; }, 8000);
+}
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = false; }
+}
+function pill(el, text, kind) { el.textContent = text; el.className = 'pill ' + (kind || ''); }
+function opt(value, label) { const o = document.createElement('option'); o.value = value; o.textContent = label; return o; }
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+let timingSpec = [];
+const tid = t => `t_${t.section}_${t.key}`;
+function timingRefresh(t) {
+  const inp = $(tid(t)), v = inp.value.trim(), n = Number(v);
+  const rec = inp.closest('.trow').querySelector('.rec'), warn = inp.closest('.trow').querySelector('.msg'), rb = inp.closest('.trow').querySelector('button');
+  const changed = v !== '' && n !== t.recommended;
+  rec.textContent = changed ? `Changed. Recommended: ${t.recommended} ${t.unit}` : `Recommended: ${t.recommended} ${t.unit}`;
+  rec.classList.toggle('changed', changed); rb.style.visibility = changed ? 'visible' : 'hidden';
+  let w = '';
+  if (v === '' || !Number.isFinite(n)) w = 'Enter a number.';
+  else if (n < t.min || n > t.max) w = `Allowed range is ${t.min} to ${t.max}. It will be adjusted when saved.`;
+  else if (t.warn_above !== null && n > t.warn_above) w = t.warn;
+  warn.textContent = w;
+}
+function buildTiming(c) {
+  const host = $('timing-list'); host.replaceChildren();
+  let group = '', block;
+  for (const t of timingSpec) {
+    if (t.group !== group) {
+      group = t.group; block = el('div', 'tblock'); host.append(block);
+      block.append(el('div', 'tgroup')); block.lastChild.append(el('b', '', group));
+    }
+    const row = el('div', 'trow'), line = el('div', 'line');
+    const name = el('label', 'name', t.label); name.style.margin = '0'; name.style.color = 'var(--text)'; name.htmlFor = tid(t);
+    const inp = el('input'); inp.type = 'number'; inp.id = tid(t); inp.min = t.min; inp.max = t.max; inp.step = 1;
+    inp.value = c[t.section][t.key]; inp.oninput = () => timingRefresh(t);
+    const reset = el('button', '', 'Reset'); reset.onclick = () => { inp.value = t.recommended; timingRefresh(t); };
+    line.append(name, inp, el('span', 'hint', t.unit), el('span', 'rec', ''), reset);
+    row.append(line, el('p', 'hint', t.help), el('div', 'msg bad'));
+    block.append(row); timingRefresh(t);
+  }
+}
+$('timing-reset').onclick = () => {
+  for (const t of timingSpec) { $(tid(t)).value = t.recommended; timingRefresh(t); }
+  $('timing-msg').textContent = 'All timings set to the recommended values. Press Save settings to apply.';
+};
+
+function collect() {
+  const patch = {controller: {devices: controllers, guide_switch: $('guide_switch').checked ? 1 : 0}};
+  for (const [id, [sec, key]] of Object.entries(FIELDS)) (patch[sec] = patch[sec] || {})[key] = $(id).value;
+  patch.tv.sleep_off = $('sleep_off').checked ? 1 : 0;
+  for (const t of timingSpec) {
+    const v = $(tid(t)).value.trim();
+    if (v === '' || !Number.isFinite(Number(v))) throw new Error(`Timing: “${t.label}” must be a number.`);
+    (patch[t.section] = patch[t.section] || {})[t.key] = Number(v);
+  }
+  if (!adaptersLoaded) delete patch.controller.adapter;   // don't wipe the saved choice before the list has loaded
+  return patch;
+}
+async function save(quiet) {
+  const r = await api('/api/config', collect());
+  $('ha_token').value = '';
+  $('ha_token').placeholder = r.config.home_assistant.token_set ? '•••••••• (saved, leave blank to keep)' : '';
+  if (!quiet) toast('Saved', 'ok');
+}
+
+// ---- setup checklist
+async function loadChecks() {
+  const {checks} = await api('/api/checks');
+  renderChecks(checks);
+}
+function renderChecks(checks) {
+  const done = checks.filter(c => c.status === 'ok').length;
+  $('chk-title').textContent = `Setup checklist — ${done} of ${checks.length} done`;
+  $('checks').replaceChildren(...checks.map(c => {
+    const box = el('div', 'chk ' + c.status);
+    const head = el('div', 'chk-head');
+    head.append(el('span', 'icon', c.status === 'ok' ? '✓' : c.status === 'manual' ? '☞' : '•'), el('b', '', c.title));
+    if (c.optional) head.append(el('span', 'tag', 'optional'));
+    if (c.manual) head.append(el('span', 'tag', 'you do this'));
+    box.append(head);
+    const body = el('div', 'chk-body');
+    if (c.detail) body.append(el('div', 'hint', c.detail));
+    const acts = el('div', 'chk-actions');
+    if (c.action && c.status !== 'ok') {
+      const b = el('button', 'primary', c.action.label);
+      b.onclick = () => busy(b, async () => {
+        toast('Working…'); await api(c.action.endpoint, c.action.body || {});
+        toast('Done', 'ok'); await loadChecks(); refreshStatus();
+      });
+      acts.append(b);
+    }
+    if (c.link) { const a = el('a', '', c.link.label + ' ↗'); a.href = c.link.url; a.target = '_blank'; a.rel = 'noopener'; acts.append(a); }
+    if (c.manual) {
+      const lab = el('label', 'tick'); const cb = document.createElement('input'); cb.type = 'checkbox';
+      cb.checked = c.status === 'ok';
+      cb.onchange = () => api('/api/setup/done', {id: c.id, done: cb.checked}).then(loadChecks).catch(e => toast(e.message, 'bad'));
+      lab.append(cb, document.createTextNode(" I've done this")); acts.append(lab);
+    }
+    if (acts.children.length) body.append(acts);
+    if (c.command) {
+      const row = el('div', 'cmd'); const pre = el('pre', '', c.command);
+      const cp = el('button', 'fit', 'Copy'); cp.onclick = () => navigator.clipboard.writeText(c.command).then(() => toast('Copied', 'ok'));
+      row.append(pre, cp); body.append(row);
+    }
+    if (c.steps.length) {
+      const d = document.createElement('details');
+      d.open = c.id in openState ? openState[c.id] : c.status !== 'ok' && !isWide();   // folded on big screens to save height
+      d.ontoggle = () => { openState[c.id] = d.open; };
+      d.append(el('summary', '', 'Show steps'));
+      const ol = document.createElement('ol'); for (const s of c.steps) ol.append(el('li', '', s));
+      d.append(ol); body.append(d);
+    }
+    box.append(body); return box;
+  }));
+}
+
+// ---- controllers
+function renderControllers() {
+  $('ctrl-list').replaceChildren(...(controllers.length ? controllers.map(c => {
+    const row = el('div', 'ctrl');
+    const who = el('div', 'who'); const ev = events[c.mac];
+    const seen = !watcherOk ? '⚠ Not monitored yet: the Bluetooth listener is not running (see Status on the Overview)'
+      : ev ? `● Monitoring · last event ${ev.time}: ${ev.state}`
+           : '● Monitoring · no events yet. Switch the controller off and on to test';
+    const sp = el('span', '', seen); sp.style.color = watcherOk ? 'var(--ok)' : 'var(--warn)';
+    who.append(el('b', '', c.name || 'Controller'), el('span', '', c.mac), sp);
+    let fix = null;
+    const others = allDevices.filter(d => d.mac === c.mac && d.paired && adapterAddr() && d.adapter && d.adapter !== adapterAddr());
+    if (others.length) {
+      const w = el('span', '', '⚠ Also paired with ' + others.map(o => o.hci || 'another adapter').join(', ') + ' — it may reconnect there instead of your chosen adapter.');
+      w.style.color = 'var(--warn)'; who.append(w);
+      fix = el('button', '', 'Remove from other adapters');
+      fix.onclick = () => ctrlBusy(fix, async () => {
+        const r = await api('/api/bt/unpair-others', {mac: c.mac}); await loadDevices(); loadChecks();
+        ctrlMsg(`✓ Removed it from ${r.removed} other adapter(s). Switch the controller on and it will connect to the chosen adapter.`, 'ok');
+      });
+    }
+    const p = el('span', 'pill'); const on = connected[c.mac]; pill(p, on ? 'connected' : 'not connected', on ? 'ok' : '');
+    const rm = el('button', '', 'Remove');
+    rm.onclick = () => busy(rm, async () => { controllers = controllers.filter(x => x.mac !== c.mac); await save(true); renderControllers(); loadChecks(); });
+    row.append(who, p, ...(fix ? [fix] : []), rm); return row;
+  }) : [el('p', 'hint', 'No controllers yet — add one below.')]));
+  const n = controllers.filter(c => connected[c.mac]).length;
+  pill($('st-ctrl'), controllers.length ? `Controllers: ${n} of ${controllers.length} connected` : 'Controllers: none', n ? 'ok' : '');
+}
+async function addController(mac, name) {
+  mac = mac.trim().toUpperCase();
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) throw new Error('Address must look like AA:BB:CC:DD:EE:FF');
+  if (controllers.some(c => c.mac === mac)) throw new Error('That controller is already in the list');
+  controllers = [...controllers, {mac, name: name || ''}];
+  try { await save(true); } catch (e) { controllers = controllers.filter(c => c.mac !== mac); throw e; }
+  renderControllers(); loadChecks(); toast('Added', 'ok');
+}
+function adapterAddr() { return $('adapter').value; }
+function adapterLabel(a) {
+  const kind = {'dongle': 'USB dongle', 'built-in': 'built-in', 'unknown': 'USB adapter'}[a.kind] || 'adapter';
+  return `${a.hci} — ${kind}${a.label ? ': ' + a.label : ''} (${a.address || 'address unknown'})` +
+         `${a.wake_capable === false ? ' ✗ cannot wake the PC' : ''}${a.behind_hub ? ' ⚠ behind a USB hub' : ''}${a.powered === false ? ' — switched off' : ''}`;
+}
+function updateAdapterMsg() {
+  const a = adapters.find(x => x.address === adapterAddr()) || (adapters.length === 1 ? adapters[0] : null);
+  let t = '', bad = false;
+  if (!adapters.length) { t = '✗ No Bluetooth adapter found. Plug in the USB adapter that came with the controller.'; bad = true; }
+  else if (!a) { t = 'Choose which adapter to use. The USB adapter that came with the controller is usually best.'; bad = true; }
+  else {
+    const w = [];
+    if (a.wake_capable === false) { w.push('✗ This adapter cannot wake the PC from sleep (it has no USB remote wake-up). It works while the PC is on, but pick another adapter, such as the built-in Bluetooth, if you need to wake the PC.'); bad = true; }
+    if (a.behind_hub) { w.push('⚠ This adapter looks plugged into a USB hub. Hubs often lose power while the PC sleeps; use a USB port on the back of the PC.'); bad = true; }
+    if (a.powered === false) { w.push('This adapter is switched off. Use the checklist button to turn it on.'); bad = true; }
+    if (a.kind === 'built-in' && adapters.some(x => x.kind === 'dongle')) w.push('Tip: the USB adapter that came with the controller is usually better for waking the PC.');
+    t = w.join(' ') || `✓ Using ${a.hci}.`;
+  }
+  const m = $('adapter-msg'); m.textContent = t; m.className = 'msg ' + (bad ? 'bad' : 'ok');
+}
+async function loadAdapters() {
+  const r = await api('/api/bt/adapters'); adapters = r.adapters; adaptersLoaded = true;
+  $('adapter').replaceChildren(
+    opt('', adapters.length > 1 ? 'Choose an adapter…' : adapters.length ? '' : 'No Bluetooth adapter found'),
+    ...adapters.map(a => opt(a.address, adapterLabel(a))));
+  $('adapter').value = r.chosen || (adapters.length === 1 ? adapters[0].address : '');
+  updateAdapterMsg();
+}
+function needAdapter() {
+  if (adapters.length > 1 && !adapterAddr()) throw new Error('Choose your Bluetooth adapter first (the first dropdown in this section).');
+}
+function renderDeviceList(keep) {
+  const a = adapterAddr();
+  const list = allDevices.filter(d => !a || !d.adapter || d.adapter === a);
+  $('dev').replaceChildren(opt('', list.length ? 'Choose a device…' : 'Nothing found — put the controller in pairing mode and scan'),
+    ...list.map(d => {
+      const o = opt(d.mac, `${d.name} (${d.mac})${adapters.length > 1 && d.hci ? ' [' + d.hci + ']' : ''}` +
+                           `${d.connected ? ' — connected' : d.paired ? ' — paired' : ' — not paired yet'}`);
+      o.dataset.name = d.name; o.dataset.paired = d.paired ? '1' : ''; return o;
+    }));
+  if (keep && list.some(d => d.mac === keep)) $('dev').value = keep;
+}
+async function loadDevices() { allDevices = (await api('/api/devices')).devices; renderDeviceList($('dev').value); renderControllers(); }
+
+// ---- media players
+function setSelect(sel, value, blankLabel) {
+  const opts = [opt('', blankLabel)];
+  for (const e of entities) opts.push(opt(e.id, `${e.name || e.id} — ${e.id} (${e.state})`));
+  if (value && !entities.some(e => e.id === value))
+    opts.push(opt(value, entitiesLoaded ? `${value} (not found on Home Assistant)` : `${value} (saved)`));
+  sel.replaceChildren(...opts); sel.value = value;
+}
+function renderEntities() {
+  setSelect($('power_entity'), $('power_entity').value, 'Choose a media player…');
+  setSelect($('source_entity'), $('source_entity').value, 'Same as the TV');
+}
+async function loadEntities() {
+  try {
+    entities = (await api('/api/ha/entities')).entities; entitiesLoaded = true; renderEntities();
+    $('ent-result').textContent = entities.length ? `${entities.length} media players found` : 'Connected, but Home Assistant has no media players yet.';
+    $('ent-result').style.color = '';
+  } catch (e) { $('ent-result').textContent = e.message; $('ent-result').style.color = 'var(--bad)'; throw e; }
+}
+
+// ---- HDMI inputs
+function renderChips(list) {
+  const cur = $('source').value;
+  $('chips').replaceChildren(...list.map(name => {
+    const b = el('button', 'chip' + (name.toLowerCase() === cur.toLowerCase() ? ' on' : ''), name);
+    b.onclick = () => { $('source').value = name; renderChips(list); };
+    return b;
+  }));
+}
+async function loadSources() {
+  const ent = $('source_entity').value || $('power_entity').value;
+  const s = await api('/api/ha/sources?entity=' + encodeURIComponent(ent));
+  lastHdmi = s.hdmi; renderChips(lastHdmi);
+  $('sources').replaceChildren(...[...s.hdmi, ...s.other].map(v => opt(v, v)));
+  $('src-hint').textContent = s.hdmi.length ? 'Click an input, then Save.' :
+    `No HDMI inputs listed (player is ${s.state}). Turn the TV on, pick the SmartThings player above, or type the name yourself.`;
+}
+
+// ---- layout (wide screens show one page at a time; the CSS ignores this on phones)
+const pages = [...document.querySelectorAll('#nav button')].map(b => b.dataset.go);
+function showPage() {
+  const want = location.hash.slice(1), page = pages.includes(want) ? want : 'overview';
+  for (const s of document.querySelectorAll('[data-page]')) s.classList.toggle('off', s.dataset.page !== page);
+  for (const b of document.querySelectorAll('#nav button')) {
+    b.classList.toggle('on', b.dataset.go === page);
+    if (b.dataset.go === page) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (page === 'log') $('log').scrollTop = $('log').scrollHeight;
+}
+for (const b of document.querySelectorAll('#nav button'))
+  b.onclick = () => { location.hash = b.dataset.go; window.scrollTo(0, 0); };
+window.addEventListener('hashchange', showPage);
+function isWide() { return matchMedia('(min-width:700px) and (min-height:500px)').matches; }
+function applySize() {
+  const w = window.innerWidth, auto = w >= 2500 ? 1.6 : w >= 1800 ? 1.15 : 1;
+  document.body.style.zoom = isWide() ? Number(localStorage.getItem('size')) || auto : 1;
+}
+$('size').value = localStorage.getItem('size') || '';
+$('size').onchange = () => { localStorage.setItem('size', $('size').value); applySize(); };
+window.addEventListener('resize', applySize);
+showPage(); applySize();
+
+// ---- phone access
+function showWeb(s) {
+  const web = s.config.web, local = s.local !== false;
+  $('web-remote').style.display = local ? 'none' : '';
+  $('web-local').style.display = local ? '' : 'none';
+  $('uninstall-card').style.display = local ? '' : 'none';
+  $('web-lan').checked = !!web.lan;
+  $('web-pass').placeholder = web.password_set ? '•••••••• (saved, leave blank to keep)' : '';
+  const url = `http://${s.lan_address || 'this-PC-address'}:${location.port || 8484}`;
+  $('web-msg').textContent = web.lan && web.password_set
+    ? `✓ On. On your phone, open ${url} and enter the password (any user name).` : 'Off: only this PC can open the page.';
+  $('web-msg').className = 'msg ' + (web.lan && web.password_set ? 'ok' : '');
+}
+$('web-save').onclick = e => busy(e.target, async () => {
+  const r = await api('/api/web', {enabled: $('web-lan').checked, password: $('web-pass').value});
+  $('web-pass').value = '';
+  if (r.restarting) { toast('Restarting… this page reloads in a few seconds.', 'ok'); setTimeout(() => location.reload(), 6000); }
+  else { showWeb(await api('/api/state')); toast('Saved', 'ok'); }
+});
+
+// ---- TV connection type
+function showPaired(paired) {
+  const m = $('pair-msg');
+  m.textContent = paired ? '✓ Paired with the TV.' : 'Not paired yet.'; m.className = 'msg ' + (paired ? 'ok' : '');
+}
+function showMethod() {
+  const d = isDirect();
+  $('direct-box').style.display = d ? '' : 'none';
+  for (const id of ['ha-box', 'entity-box', 'src-refresh', 'src-hint']) $(id).style.display = d ? 'none' : '';
+  $(tid({section: 'tv', key: 'source_delay'})).closest('.trow').style.display = d ? 'none' : '';  // Home Assistant only
+  renderChips(d ? DIRECT_INPUTS : lastHdmi.length ? lastHdmi : $('source').value ? [$('source').value] : []);
+}
+
+// ---- Wake-on-LAN fallback
+let wolIfs = [];
+function renderWol() {
+  const sel = $('wol-if');
+  sel.replaceChildren(...(wolIfs.length ? wolIfs.map(i => opt(i.mac, `${i.name} (${i.mac})`)) : [opt('AA:BB:CC:DD:EE:FF', 'No wired adapter found — enter its MAC by hand below')]));
+  $('wol-yaml').textContent = `wake_on_lan:\n\nswitch:\n  - platform: wake_on_lan\n    name: Steam box\n    mac: ${sel.value}`;
+}
+
+// ---- status
+async function refreshStatus(st) {
+  st = st || await api('/api/status');
+  pill($('st-watch'), st.watcher, st.watcher === 'Watching' ? 'ok' : 'warn');
+  connected = st.connected || {}; events = st.events || {}; watcherOk = st.watcher === 'Watching'; renderControllers();
+  pill($('st-last'), st.last_trigger ? `Last TV wake: ${st.last_trigger} (${st.last_result})` : 'Last TV wake: never',
+       st.last_result === 'ok' ? 'ok' : st.last_result ? 'bad' : '');
+  const r = st.last_resume;
+  pill($('st-resume'), r ? `Last PC wake: ${r.time} (${r.connected.length ? 'controller reconnected' : 'no controller'})` : 'Last PC wake: never',
+       r && r.connected.length ? 'ok' : '');
+  const lg = $('log'), atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 20;
+  lg.textContent = st.log.join('\n') || 'Nothing yet.';
+  if (atEnd) lg.scrollTop = lg.scrollHeight;
+}
+
+async function init() {
+  const s = await api('/api/state');
+  if (s.version !== UI_VERSION) $('banner').style.display = '';
+  const c = s.config;
+  timingSpec = s.timing_spec || [];
+  buildTiming(c);
+  controllers = c.controller.devices;
+  for (const [id, [sec, key]] of Object.entries(FIELDS)) if (id !== 'ha_token') $(id).value = c[sec][key];
+  showPaired(c.samsung.paired);
+  showWeb(s);
+  $('guide_switch').checked = !!c.controller.guide_switch;
+  $('sleep_off').checked = !!c.tv.sleep_off;
+  $('adapter').replaceChildren(opt('', 'Loading…'), ...(c.controller.adapter ? [opt(c.controller.adapter, c.controller.adapter + ' (saved)')] : []));
+  $('adapter').value = c.controller.adapter;
+  setSelect($('power_entity'), c.tv.power_entity, 'Choose a media player…');
+  setSelect($('source_entity'), c.tv.source_entity, 'Same as the TV');
+  $('ha_token').placeholder = c.home_assistant.token_set ? '•••••••• (saved, leave blank to keep)' : '';
+  refreshStatus(s.status);
+  loadChecks().catch(e => toast(e.message, 'bad'));
+  loadAdapters().then(loadDevices).catch(() => {});
+  api('/api/wol').then(w => { wolIfs = w.interfaces; renderWol(); }).catch(() => renderWol());
+  showMethod();
+  if (c.home_assistant.token_set && c.tv.method === 'ha') {
+    loadEntities().then(() => { if ($('power_entity').value) loadSources().catch(() => {}); }).catch(() => {});
+  }
+}
+
+function ctrlMsg(text, kind) { const m = $('ctrl-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+async function ctrlBusy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { ctrlMsg('✗ ' + e.message, 'bad'); toast(e.message, 'bad'); } finally { btn.disabled = false; }
+}
+$('dev-add').onclick = e => ctrlBusy(e.target, async () => {
+  needAdapter();
+  const o = $('dev').selectedOptions[0];
+  if (!o || !o.value) throw new Error('First choose your controller in the list. If it is not there, click Scan for controllers.');
+  if (!o.dataset.paired) { ctrlMsg('Pairing… keep the controller in pairing mode'); await api('/api/bt/pair', {mac: o.value}); }
+  await addController(o.value, o.dataset.name); await loadDevices();
+  ctrlMsg(`✓ Added ${o.dataset.name || o.value}. It now appears in the list above and is being monitored.`, 'ok');
+});
+$('dev-scan').onclick = e => ctrlBusy(e.target, async () => {
+  needAdapter();
+  const b = e.target, keep = $('dev').value; let n = 8;
+  b.textContent = `Scanning… ${n}s`;
+  const t = setInterval(() => { n = Math.max(0, n - 1); b.textContent = n ? `Scanning… ${n}s` : 'Finishing…'; }, 1000);
+  ctrlMsg('Scanning for nearby Bluetooth devices. Keep the controller in pairing mode…');
+  try { allDevices = (await api('/api/bt/scan', {})).devices; renderDeviceList(keep); renderControllers(); }
+  finally { clearInterval(t); b.textContent = 'Scan for controllers'; }
+  const found = $('dev').options.length - 1;
+  ctrlMsg(found ? `✓ Scan finished: ${found} device(s) found. Choose your controller, then click Pair & add.`
+                : '✗ Nothing found. Put the controller in pairing mode (see its manual), then scan again.', found ? 'ok' : 'bad');
+});
+$('mac-add').onclick = e => ctrlBusy(e.target, async () => {
+  await addController($('mac').value, ''); $('mac').value = ''; ctrlMsg('✓ Added. It now appears in the list above and is being monitored.', 'ok');
+});
+$('restart').onclick = e => busy(e.target, async () => {
+  try { await api('/api/restart', {}); } catch (err) {
+    $('restart-msg').textContent = 'This old copy cannot restart itself: run the command below in a terminal, then reload.'; return;
+  }
+  $('restart-msg').textContent = 'Restarting… this page reloads in a few seconds.'; setTimeout(() => location.reload(), 5000);
+});
+$('adapter').onchange = e => ctrlBusy(e.target, async () => {
+  await save(true); updateAdapterMsg(); await loadDevices(); loadChecks();
+  const a = adapters.find(x => x.address === adapterAddr());
+  ctrlMsg(a ? `✓ Using ${a.hci}. Now scan for your controller on it.` : 'Choose an adapter.', a ? 'ok' : 'bad');
+});
+$('chk-refresh').onclick = e => busy(e.target, loadChecks);
+$('ent-refresh').onclick = e => busy(e.target, async () => { await save(true); await loadEntities(); });
+$('src-refresh').onclick = e => busy(e.target, async () => { await save(true); await loadSources(); });
+$('power_entity').onchange = $('source_entity').onchange = () => loadSources().catch(() => {});
+$('source').oninput = () => renderChips(isDirect() ? DIRECT_INPUTS : lastHdmi.length ? lastHdmi : $('source').value ? [$('source').value] : []);
+$('method').onchange = e => busy(e.target, async () => {
+  showMethod(); await save(true); loadChecks();
+  if (!isDirect()) await loadEntities();
+});
+$('samsung_ip').oninput = () => { $('pair-msg').textContent = 'Click Pair with TV to use this address.'; $('pair-msg').className = 'msg'; };
+$('tv-pair').onclick = e => busy(e.target, async () => {
+  const m = $('pair-msg');
+  m.textContent = 'Look at your TV and choose Allow (you have about a minute)…'; m.className = 'msg';
+  try { await save(true); await api('/api/tv/pair', {ip: $('samsung_ip').value}); showPaired(true); loadChecks(); }
+  catch (err) { m.textContent = '✗ ' + err.message; m.className = 'msg bad'; }
+});
+$('save').onclick = e => busy(e.target, async () => { await save(); loadChecks(); });
+$('ha-test').onclick = e => busy(e.target, async () => {
+  try {
+    const r = await api('/api/ha/test', {url: $('ha_url').value, token: $('ha_token').value});
+    $('ha-result').textContent = '✓ ' + r.message; $('ha-result').style.color = 'var(--ok)';
+  } catch (err) { $('ha-result').textContent = '✗ ' + err.message; $('ha-result').style.color = 'var(--bad)'; return; }
+  await save(true); await loadEntities(); loadChecks();
+});
+for (const [id, path] of [['t-power','power'],['t-source','source'],['t-all','all']])
+  $(id).onclick = e => busy(e.target, async () => {
+    await save(true); toast('Sending…'); await api('/api/test/' + path, {}); toast('Done — check the TV', 'ok'); refreshStatus();
+  });
+$('wol-if').onchange = renderWol;
+$('wol-enable').onclick = e => busy(e.target, async () => {
+  try { const r = await api('/api/net/wol', {}); $('wol-result').textContent = '✓ ' + r.message; $('wol-result').style.color = 'var(--ok)'; }
+  catch (err) { $('wol-result').textContent = '✗ ' + err.message; $('wol-result').style.color = 'var(--bad)'; }
+});
+$('wol-copy').onclick = () => navigator.clipboard.writeText($('wol-yaml').textContent).then(() => toast('Copied', 'ok'));
+
+function unMsg(text, kind) { const m = $('un-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+$('un-go').onclick = async e => {
+  const btn = e.target;
+  if (!confirm('Uninstall Controller Wake?\n\nThe background service stops, so your controller will no longer turn on the TV. This page stops working too.')) {
+    unMsg('Cancelled. Nothing was changed.'); return;
+  }
+  btn.disabled = true;
+  unMsg('Uninstalling… If a password prompt appears, enter your password there. It can open behind this window, so check your desktop. This can take up to a minute.');
+  try {
+    showUninstalled(await api('/api/uninstall', {settings: $('un-settings').checked, rules: $('un-rules').checked,
+                                                 linger: $('un-linger').checked, wol: $('un-wol').checked}));
+  } catch (err) {
+    btn.disabled = false;
+    unMsg('✗ Uninstall did not run: ' + err.message + (err.message === 'Not found'
+      ? '. The background service is running an older version that cannot uninstall itself. Use the restart notice at the top, or the manual commands under Uninstall by hand.' : ''), 'bad');
+    toast(err.message, 'bad');
+  }
+};
+function showUninstalled(r) {
+  timers.forEach(clearInterval);
+  document.querySelector('.bar').remove();
+  $('nav').remove(); $('app').style.display = 'block';
+  const main = document.querySelector('main');
+  main.replaceChildren(el('h1', '', 'Controller Wake has been uninstalled'),
+    el('p', 'sub', 'You can close this tab. Here is what happened:'));
+  const card = el('section', 'card');
+  for (const x of r.report) {
+    const row = el('div', 'res ' + (x.ok ? 'ok' : 'bad'));
+    row.append(el('b', '', (x.ok ? '✓ ' : '✗ ') + x.step + ': '), document.createTextNode(x.message));
+    card.append(row);
+  }
+  const todo = el('section', 'card'); todo.append(el('h2', '', 'Still to do by hand'));
+  const ul = document.createElement('ul'); for (const f of r.followups) ul.append(el('li', '', f));
+  todo.append(ul); main.append(card, todo);
+}
+
+init().catch(e => toast(e.message, 'bad'));
+const timers = [setInterval(() => refreshStatus().catch(() => {}), 3000), setInterval(() => loadChecks().catch(() => {}), 30000)];
+</script>
+</body>
+</html>

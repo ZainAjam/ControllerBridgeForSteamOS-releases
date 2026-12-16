@@ -4,12 +4,29 @@ When a Bluetooth controller connects, this turns on your TV and switches it to y
 
 It controls a Samsung TV directly over your home network (the TV's **IP Remote** setting), or works through Home Assistant. Settings are changed in a web page served by the PC.
 
+## Files
+
+| File | What it does |
+|---|---|
+| `controller_wake.py` | The app: watches the controllers, controls the TV, serves the settings page |
+| `ui.html` | The settings page |
+| `install.sh` | Copies the app into your home folder and adds a menu entry |
+| `enable-bt-wake.sh` | Lets the PC wake from Bluetooth; the app runs it with your password |
+
 ## Install
 
-On the PC, in Desktop Mode:
+On the PC, in Desktop Mode, open a terminal and run:
 
-1. Download the zip from the [latest release](../../releases/latest) and extract it.
-2. Open a terminal in the extracted folder and run:
+```bash
+git clone https://github.com/ZainAjam/ConnectAndSwitchForSteamOS-releases.git
+```
+
+```bash
+cd ConnectAndSwitchForSteamOS-releases
+```
+
+1. Read through the files if you like.
+2. Run the installer:
 
 ```bash
 bash install.sh
@@ -19,7 +36,7 @@ bash install.sh
 
 ## Update
 
-Download the newer zip, extract it and run `bash install.sh` again. Your settings are kept.
+In the same folder, run `git pull` and then `bash install.sh` again. Your settings are kept.
 
 ## Uninstall
 
