@@ -41,14 +41,14 @@ CONFIG_PATH = Path(os.environ.get(
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "19"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "20"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
     "controller": {"devices": [], "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5},
     "home_assistant": {"url": "", "token": ""},
     "tv": {"method": "ha", "power_entity": "", "source_entity": "", "source": "", "source_delay": 10, "sleep_off": 1},
     "samsung": {"ip": "", "port": 1516, "token": "", "fingerprint": ""},  # direct control ("IP Remote" on the TV)
-    "timing": {"network_wait_seconds": 40, "tv_wait_seconds": 45, "power_retry_seconds": 8, "settle_seconds": 2,
+    "timing": {"network_wait_seconds": 40, "tv_wait_seconds": 45, "power_retry_seconds": 8, "settle_seconds": 0,
                "input_check_seconds": 2, "input_retries": 3, "input_retry_seconds": 3, "service_retries": 6,
                "service_retry_seconds": 3, "guide_debounce_seconds": 3, "sleep_timeout_seconds": 4},
     "web": {"lan": 0, "salt": "", "password_hash": ""},  # access from other devices on the home network
@@ -73,7 +73,7 @@ TIMING_SPEC = [
     _t("TV power and input", "timing", "power_retry_seconds", "Re-send power-on every",
        "If the TV is still off, the power-on command is sent again this often. A TV that was just switched off ignores it for a while.", 8, 2, 60),
     _t("TV power and input", "timing", "settle_seconds", "Pause once the TV reports on, before switching input",
-       "A short pause so the TV is ready to accept an input change.", 2, 0, 30),
+       "A short pause so the TV is ready to accept an input change.", 0, 0, 30),
     _t("TV power and input", "tv", "source_delay", "Fixed delay if the TV's state can't be read",
        "Only used when the app can't tell whether the TV is on. The app then waits this long before switching input.", 10, 0, 120),
     _t("TV power and input", "timing", "input_check_seconds", "Wait before checking the input changed",
@@ -294,14 +294,14 @@ def ha_sources(cfg, entity):
 SAMSUNG_PORTS = (1516, 1515)  # 2020 and later, then older models
 SAMSUNG_INPUTS = ("TV", "HDMI1", "HDMI2", "HDMI3", "HDMI4")
 _rpc_ids = itertools.count(1)
+_SAMSUNG_SSL_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_SAMSUNG_SSL_CTX.check_hostname = False
+_SAMSUNG_SSL_CTX.verify_mode = ssl.CERT_NONE
 
 
 def samsung_rpc(ip, port, method, params=None, token="", fingerprint="", timeout=5):
     """Returns (result, certificate fingerprint)."""
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    conn = http.client.HTTPSConnection(ip, port, context=ctx, timeout=timeout)
+    conn = http.client.HTTPSConnection(ip, port, context=_SAMSUNG_SSL_CTX, timeout=timeout)
     rid = str(next(_rpc_ids))
     body = {"jsonrpc": "2.0", "id": rid, "method": method}
     if token:
@@ -454,24 +454,23 @@ def read_tv(cfg, entity, timeout=5):
 
 def wait_for_ha(cfg, seconds=None):
     """After waking from sleep the network can take a few seconds to come back; probe quickly instead of
-    waiting out long request timeouts."""
+    waiting out long request timeouts. Returns (reachable, direct_power_result_or_None)."""
     seconds = cfg["timing"]["network_wait_seconds"] if seconds is None else seconds
     end = time.monotonic() + seconds
     direct = is_direct(cfg)
     while True:
         try:
             if direct:
-                tv_call(cfg, "powerControl", timeout=3)
-            else:
-                ha_request(cfg, "GET", "/api/", timeout=3)
-            return True
+                return True, tv_call(cfg, "powerControl", timeout=1)
+            ha_request(cfg, "GET", "/api/", timeout=1)
+            return True, None
         except AppError as e:
             if not str(e).startswith("Can't reach"):
-                return True   # it answered (even with an error), so the network is up
+                return True, None   # it answered (even with an error), so the network is up
             if time.monotonic() >= end:
                 log.warning("%s still not reachable after %ds: %s", "The TV" if direct else "Home Assistant", seconds, e)
-                return False
-            time.sleep(1)
+                return False, None
+            time.sleep(0.25)
 
 
 def tv_state(cfg, entity):
@@ -486,24 +485,48 @@ def tv_is_up(st):
     return st is not None and st.get("state") not in ("off", "unavailable", "unknown")
 
 
+def _source_matches(st, target):
+    cur = ((st or {}).get("attributes") or {}).get("source")
+    return bool(cur and str(cur).lower() == target.lower())
+
+
 def run_all(cfg):
     tv, tm = cfg["tv"], cfg["timing"]
     if not (can_power(cfg) or tv["source"]):
         raise AppError("Nothing to do: set up the TV and choose an HDMI input first.")
-    wait_for_ha(cfg)
+    _, initial_power = wait_for_ha(cfg)
     src_entity = input_entity(cfg)
-    was_up = tv_is_up(tv_state(cfg, src_entity)) if (tv["source"] and src_entity) else False
+    initial_st = None
+    if tv["source"] and src_entity:
+        if is_direct(cfg) and isinstance(initial_power, dict):
+            was_up = initial_power.get("power") == "powerOn"
+            if was_up:
+                try:
+                    states = tv_call(cfg, "getTVStates", timeout=5)
+                except AppError:
+                    states = {}
+                initial_st = {"state": "on", "attributes": {"source": states.get("inputSource") or ""}}
+        else:
+            initial_st = tv_state(cfg, src_entity)
+            was_up = tv_is_up(initial_st)
+    else:
+        was_up = False
     if can_power(cfg) and not (was_up and is_direct(cfg)):
         power_on(cfg)
     if not tv["source"]:
         return
     if was_up:
+        if _source_matches(initial_st, tv["source"]):
+            log.info("TV is already on %s", tv["source"])
+            return
         log.info("TV is already on: switching input now")
     else:
         # Wait until the TV reports it is on instead of a fixed delay; settle briefly once it is.
         end = time.monotonic() + tm["tv_wait_seconds"]
         up, readable, misses = False, False, 0
         last_try = time.monotonic()
+        poll_interval = 0.3 if is_direct(cfg) else 1
+        st = None
         while time.monotonic() < end:
             st = tv_state(cfg, src_entity)
             readable = readable or st is not None
@@ -521,8 +544,11 @@ def run_all(cfg):
                     power_on(cfg, retries=1)
                 except AppError:
                     pass
-            time.sleep(1)
+            time.sleep(poll_interval)
         if up:
+            if _source_matches(st, tv["source"]):
+                log.info("TV is on and already on %s", tv["source"])
+                return
             log.info("TV is on: switching input")
             time.sleep(tm["settle_seconds"])
         else:
@@ -670,11 +696,17 @@ def bluetooth_devices():
     return devices
 
 
-def is_connected(mac):
+def connected_targets(macs):
+    """Return the subset of MAC addresses currently connected, using a single D-Bus query when possible."""
     st = bt_state()
     if st is not None:
-        return any(d["mac"] == mac and d["connected"] for d in st["devices"])
-    return "Connected: yes" in _run(["bluetoothctl", "info", mac])
+        up = {d["mac"] for d in st["devices"] if d["connected"]}
+        return [m for m in macs if m in up]
+    return [m for m in macs if "Connected: yes" in _run(["bluetoothctl", "info", m])]
+
+
+def is_connected(mac):
+    return bool(connected_targets([mac]))
 
 
 def _wake_nodes(hci):
@@ -1303,6 +1335,22 @@ class Watcher(threading.Thread):
                 log.debug("button watcher: %s", e)
             time.sleep(2)
 
+    def _handle_resume(self, targets, settle_seconds):
+        """Poll for a reconnected controller after resume so we trigger immediately instead of waiting a fixed delay."""
+        end = time.monotonic() + settle_seconds
+        up = []
+        while True:
+            up = connected_targets(targets)
+            if up or time.monotonic() >= end:
+                break
+            time.sleep(0.2)
+        for m in targets:
+            self.connected[m] = m in up
+        self.last_resume = {"time": time.strftime("%H:%M:%S"), "connected": [targets[m] for m in up]}
+        if up:
+            set_done("wake_test", True)  # the controller woke the PC: verified
+            self.trigger("Resumed from sleep")
+
     def run(self):
         while True:
             if not shutil.which("dbus-monitor"):
@@ -1334,14 +1382,9 @@ class Watcher(threading.Thread):
                 if not targets:
                     continue
                 if mac == "resume":
-                    time.sleep(cfg["controller"]["resume_settle_seconds"])
-                    up = [m for m in targets if is_connected(m)]
-                    for m in targets:
-                        self.connected[m] = m in up
-                    self.last_resume = {"time": time.strftime("%H:%M:%S"), "connected": [targets[m] for m in up]}
-                    if up:
-                        set_done("wake_test", True)  # the controller woke the PC: verified
-                        threading.Thread(target=self.trigger, args=("Resumed from sleep",), daemon=True).start()
+                    threading.Thread(target=self._handle_resume,
+                                     args=(targets, cfg["controller"]["resume_settle_seconds"]),
+                                     daemon=True).start()
                 elif mac in targets:
                     self.connected[mac] = connected
                     self.events[mac] = {"state": "connected" if connected else "disconnected", "time": time.strftime("%H:%M:%S")}
