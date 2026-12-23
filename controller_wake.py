@@ -46,12 +46,12 @@ CONFIG_PATH = Path(os.environ.get(
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "59"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "60"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
     "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5},
     "home_assistant": {"url": "", "token": ""},
-    "tv": {"method": "ha", "power_entity": "", "source_entity": "", "source": "", "source_delay": 10, "sleep_off": 1},
+    "tv": {"method": "ha", "power_entity": "", "source_entity": "", "source": "", "source_delay": 10, "sleep_off": 1, "volume": ""},  # volume: "" leaves it alone
     "samsung": {"ip": "", "port": 1516, "token": "", "fingerprint": ""},  # direct control ("IP Remote" on the TV)
     "timing": {"network_wait_seconds": 40, "tv_wait_seconds": 45, "power_retry_seconds": 8, "settle_seconds": 0,
                "input_check_seconds": 2, "input_retries": 3, "input_retry_seconds": 3, "service_retries": 6,
@@ -241,6 +241,10 @@ def _update_config(patch):
                     raise AppError("Bluetooth adapter address is invalid")
             if section == "home_assistant" and key == "token" and not val:
                 continue  # blank = keep the stored token (it is never sent to the GUI)
+            if section == "tv" and key == "volume" and val:
+                if not (val.isdigit() and int(val) <= 100):
+                    raise AppError("Volume must be a whole number from 0 to 100, or empty")
+                val = str(int(val))
             if section == "tv" and key == "method" and val not in ("ha", "direct"):
                 raise AppError("Unknown TV connection type")
             if section == "samsung" and key == "ip":
@@ -463,6 +467,31 @@ def switch_source(cfg, retries=None):
     call_service(cfg, "media_player.select_source", {"entity_id": entity, "source": tv["source"]}, retries)
 
 
+def set_volume(cfg, retries=3):
+    """Set the volume chosen for the PC's input. Does nothing if none was chosen."""
+    if cfg["tv"]["volume"] == "":
+        return
+    volume = int(cfg["tv"]["volume"])
+    if is_direct(cfg):
+        tv_command(cfg, "directVolumeControl", {"volume": volume}, retries)
+        return
+    for entity in dict.fromkeys(e for e in (cfg["tv"]["source_entity"], cfg["tv"]["power_entity"]) if e):
+        state = ha_request(cfg, "GET", f"/api/states/{entity}") or {}
+        if int((state.get("attributes") or {}).get("supported_features") or 0) & 4:  # can set a volume level
+            call_service(cfg, "media_player.volume_set", {"entity_id": entity, "volume_level": volume / 100}, retries)
+            return
+    raise AppError("The chosen media player can't set a volume level. For a Samsung TV, choose its SmartThings "
+                   "player as the one that switches the input.")
+
+
+def apply_volume(cfg):
+    """After switching to the PC. The switch still counts if the volume can't be set (a soundbar may refuse)."""
+    try:
+        set_volume(cfg)
+    except AppError as e:
+        log.warning("Input switched, but the volume wasn't set: %s", e)
+
+
 def turn_off(cfg, timeout):
     if is_direct(cfg):
         tv_call(cfg, "powerControl", {"power": "powerOff"}, timeout)
@@ -580,6 +609,7 @@ def run_all(cfg):
         if up:
             if _source_matches(st, tv["source"]):
                 log.info("TV is on and already on %s", tv["source"])
+                apply_volume(cfg)   # it was off, so this is the switch to the PC
                 return
             log.info("TV is on: switching input")
             time.sleep(tm["settle_seconds"])
@@ -593,6 +623,7 @@ def run_all(cfg):
         st = tv_state(cfg, src_entity)
         cur = ((st or {}).get("attributes") or {}).get("source")
         if not cur or str(cur).lower() == tv["source"].lower():
+            apply_volume(cfg)
             return
         log.warning("TV is on %r, not %r (attempt %d/%d); retrying", cur, tv["source"], attempt, tm["input_retries"])
         time.sleep(tm["input_retry_seconds"])
@@ -1677,6 +1708,11 @@ def build_checks(cfg, last_resume=None):
                  "Tick the box when done."], manual=True,
             outside="Change the TV's network settings and add the integrations in Home Assistant.")
 
+    add("volume", "Volume chosen for when the TV switches to this PC", True,
+        f"Set to {tv['volume']}." if tv["volume"] != "" else "",
+        ["Under 3. TV, enter the volume to use (0 to 100), then Save.",
+         "Or leave it empty and tick the box to keep the TV's own volume."], manual=tv["volume"] == "", optional=True)
+
     enabled, linger, active = autostart_enabled(), linger_enabled(), service_active()
     add("autostart", "Runs in the background in both Desktop and Game Mode", enabled and linger,
         f"Background service: {'running' if active else 'not running'}. Starts at boot: {'yes' if enabled else 'no'}. "
@@ -1852,6 +1888,7 @@ class Watcher(threading.Thread):
             else:
                 log.info("Guide button (%s): switching TV to %s", name, tv["source"])
                 switch_source(cfg)
+                apply_volume(cfg)
             self.last_trigger = time.strftime("%H:%M:%S")
             self.last_result = "ok"
         except AppError as e:
@@ -2885,7 +2922,7 @@ POST_ROUTES = {
     "/api/ha/test": api_ha_test,
     "/api/tv/pair": api_tv_pair,
     "/api/test/power": _action(lambda c: power_on(c, 1)),
-    "/api/test/source": _action(lambda c: switch_source(c, 2)),
+    "/api/test/source": _action(lambda c: (switch_source(c, 2), set_volume(c, 2))),
     "/api/test/all": _action(run_all),
     "/api/autostart": api_autostart,
     "/api/uninstall": api_uninstall,

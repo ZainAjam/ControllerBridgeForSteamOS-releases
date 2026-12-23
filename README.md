@@ -7,6 +7,8 @@ Formerly Controller Wake. It does two jobs on a SteamOS PC:
 
 The TV is controlled directly (Samsung, using its **IP Remote** setting) or through Home Assistant. Everything is set up in a web page served by the PC.
 
+You can also choose a volume to set each time it switches the TV to the PC (**TV** page). This hasn't been tried on a real TV yet.
+
 ## Install
 
 On the PC, in Desktop Mode, open a terminal and run:

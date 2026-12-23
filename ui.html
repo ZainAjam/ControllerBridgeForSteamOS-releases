@@ -289,6 +289,9 @@
     </div>
     <datalist id="sources"></datalist>
     <p class="hint" id="src-hint">The TV must be on to list its inputs. You can also type a name.</p>
+    <label for="volume">Volume to use when switching to this PC</label>
+    <input id="volume" type="number" min="0" max="100" step="1" inputmode="numeric" placeholder="Leave as it is" autocomplete="off">
+    <p class="hint">0 to 100. Set each time the app switches the TV to this PC's input, and by <b>Test: switch input</b>. Leave empty to keep the TV's own volume. A soundbar or receiver may not accept it.</p>
     <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="sleep_off" style="width:auto"> Turn the TV off when this PC goes to sleep (only if the TV is on the PC's input)</label>
 
     <div class="row" style="margin-top:14px; flex-wrap:wrap">
@@ -532,12 +535,12 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
 <script>
 const $ = id => document.getElementById(id);
 
-const UI_VERSION = '59';
+const UI_VERSION = '60';
 const FIELDS = {
   adapter:['controller','adapter'],
   ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],
   power_entity:['tv','power_entity'], source_entity:['tv','source_entity'],
-  source:['tv','source'],
+  source:['tv','source'], volume:['tv','volume'],
   method:['tv','method'], samsung_ip:['samsung','ip'],
 };
 const DIRECT_INPUTS = ['HDMI1', 'HDMI2', 'HDMI3', 'HDMI4'];
