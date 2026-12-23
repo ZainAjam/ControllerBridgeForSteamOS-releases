@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Controller Wake</title>
+<title>Controller Bridge for SteamOS</title>
 <style>
   :root { --bg:#14171c; --card:#1d222a; --line:#2c333d; --text:#e6e9ee; --mute:#8b95a5;
           --accent:#4c8dff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f5b84b; }
@@ -33,10 +33,9 @@
   .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
   .status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .hint { color:var(--mute); font-size:12.5px; margin:6px 0 0; }
-  .ctrl { display:flex; align-items:center; gap:10px; padding:10px 12px; margin-bottom:8px;
-          background:#12161b; border:1px solid var(--line); border-radius:8px; }
-  .ctrl .who { flex:1; min-width:0; } .ctrl .who b { display:block; overflow:hidden; text-overflow:ellipsis; }
-  .ctrl .who span { color:var(--mute); font:12px ui-monospace,Consolas,monospace; }
+  /* anything the user has to do away from this page */
+  .outside, .msg.act { border:1px dashed var(--warn); border-radius:8px; padding:8px 10px; margin-top:8px; color:var(--text); font-size:13px; }
+  .outside::before, .msg.act::before { content:"✋ Do this outside this app"; display:block; color:var(--warn); font-weight:600; font-size:12px; margin-bottom:2px; }
   code, pre { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }
   pre { background:#0e1115; border:1px solid var(--line); border-radius:8px; padding:10px; margin:8px 0 0;
         max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
@@ -59,7 +58,36 @@
   details { margin-top:8px; } summary { cursor:pointer; color:var(--mute); font-size:13px; }
   ol { margin:6px 0 0 18px; padding:0; } li { margin:4px 0; font-size:13.5px; }
   .msg { margin-top:8px; font-size:13.5px; min-height:1.2em; } .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
-  .ctrl .who span { display:block; }
+  .ctrl-top { display:flex; align-items:center; justify-content:space-between; gap:10px; } .ctrl-top h2 { margin:0; }
+  .menu { position:relative; margin:0; } .menu summary { list-style:none; background:var(--accent); color:#fff; border-radius:8px; padding:9px 14px; font-size:15px; }
+  .menu summary::-webkit-details-marker { display:none; }
+  .menu > div { position:absolute; right:0; top:calc(100% + 6px); z-index:5; display:flex; flex-direction:column; gap:4px; padding:6px;
+                background:var(--card); border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px #000a; }
+  .menu > div button { text-align:left; }
+  #add-row { flex-wrap:wrap; } #dev { flex:1 1 100%; }
+  .notice { flex-wrap:wrap; align-items:center; margin-top:12px; } .notice .outside { margin:0; flex:1 1 240px; }
+  .picks { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .picks button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; max-width:100%; padding:8px 14px; }
+  .picks button b, .picks button small { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .picks button small { color:var(--mute); font-size:12px; } .picks button.on { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); background:#1f2b42; }
+  .picks .dot { color:var(--ok); }
+  .ctrl { background:#12161b; border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:12px; }
+  .ctrl[hidden] { display:none; }
+  .ctrl-head { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start; }
+  .ctrl .who { flex:1 1 240px; min-width:0; } .ctrl .acts { display:flex; flex-wrap:wrap; gap:8px; } .ctrl .who > b { display:block; font-size:18px; overflow:hidden; text-overflow:ellipsis; }
+  .ctrl .who span { display:block; color:var(--mute); font:12px ui-monospace,Consolas,monospace; }
+  .ctrl .who .note { font-family:system-ui,sans-serif; color:var(--text); }
+  .ctrl .tags { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0; } .ctrl .who .tags .pill { display:inline-block; font:12px system-ui,sans-serif; }
+  .ctrl .who .tags .ok { color:var(--ok); }
+  .ctrl .who .tags .mode { color:#fff; background:#3a5a94; font-weight:600; }
+  .ctrl h3 { font-size:15px; margin:14px 0 0; padding-top:12px; border-top:1px solid var(--line); }
+  .set { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--line); }
+  .set:last-child { border-bottom:0; padding-bottom:0; }
+  .set .what { flex:1 1 220px; } .set .what label, .set .what b { display:block; margin:0; font-size:14px; color:var(--text); font-weight:600; }
+  .set .what .hint { margin-top:2px; }
+  .set .how { flex:1 1 260px; display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; align-items:center; }
+  .set .how select { flex:1 1 200px; width:auto; max-width:100%; }
+  .set .how > span { flex:1 1 100%; font-size:13px; }
   .tgroup { font-size:13px; margin:18px 0 4px; padding-top:10px; border-top:1px solid var(--line); color:var(--text); }
   .trow { margin:10px 0 14px; } .trow .line { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .trow .name { flex:1 1 260px; font-size:14px; } .trow input { width:90px; }
@@ -86,8 +114,9 @@
     main > .card { margin:0; }
     main > .off { display:none !important; }
     main > [data-page=overview], main > [data-page=controllers], main > [data-page=timing], main > [data-page=log] { grid-column:1 / -1; }
-    #add-row { flex-wrap:wrap; }
-    #dev { flex:1 1 220px; min-width:220px; }
+
+
+    #usb-row { flex-wrap:wrap; } #usb-dev { flex:1 1 220px; }
     #checks { columns:340px; column-gap:10px; }
     .chk { break-inside:avoid; }
     .split { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(380px,100%), 1fr)); gap:0 28px; align-items:start; }
@@ -95,6 +124,36 @@
     .tblock { break-inside:avoid; }
     #log { max-height:70vh; min-height:300px; }
   }
+  /* button pictures */
+  dialog { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:12px; padding:0;
+           width:min(720px, calc(100vw / var(--zoom,1) - 20px)); max-height:calc(100vh / var(--zoom,1) - 24px); overflow:hidden; }
+  dialog::backdrop { background:#000a; }
+  .dlg { display:flex; flex-direction:column; max-height:calc(100vh / var(--zoom,1) - 26px); overflow:auto; }
+  @supports (height:100dvh) {   /* leave room for a phone browser's bars */
+    dialog { max-height:calc(100dvh / var(--zoom,1) - 24px); } .dlg { max-height:calc(100dvh / var(--zoom,1) - 26px); } }
+  .dlg > header, .dlg > footer { padding:12px 16px; border-bottom:1px solid var(--line); flex:0 0 auto; }
+  .dlg > footer { border:0; border-top:1px solid var(--line); position:sticky; bottom:0; background:var(--card); display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .dlg > footer .msg { flex:1 1 200px; margin:0; }
+  .dlg > .body { flex:1 1 auto; overflow:auto; padding:8px 16px 14px; min-height:120px; }
+  .dlg h2 { margin:0; }
+  .prow { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); }
+  .prow .what { flex:1 1 180px; min-width:0; }
+  .pic { width:44px; height:44px; flex:0 0 auto; background:#0e1115; border:1px solid var(--line); border-radius:8px; padding:5px; }
+  .pic img { width:100%; height:100%; display:block; }
+  .pic.new { border-color:var(--accent); border-width:2px; padding:4px; }
+  .warn { color:var(--warn); }
+  .pgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px,1fr)); gap:8px; margin-top:10px; }
+  .pgrid button { display:flex; flex-direction:column; align-items:center; gap:6px; padding:8px 4px; white-space:normal;
+                  font-size:11px; overflow-wrap:anywhere; min-width:0; }
+  .pgrid img { width:40px; height:40px; }
+  /* check-up */
+  .cgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:6px; margin-top:8px; }
+  .cgrid button { text-align:left; white-space:normal; padding:6px 8px; font-size:13px; background:#12161b; color:var(--mute); }
+  .cgrid button.ok { color:var(--ok); border-color:var(--ok); } .cgrid button.warn { color:var(--warn); border-color:var(--warn); }
+  .cgrid button.skip { border-style:dashed; opacity:.55; }
+  .cgrid small { display:block; font-size:11px; }
+  input[type=color] { width:64px; height:38px; padding:3px; }
+  input[type=range] { padding:0; }
 </style>
 </head>
 <body>
@@ -122,7 +181,7 @@
     <div class="cmd"><pre>systemctl --user restart controller-wake.service</pre></div>
     <p class="hint">If the button doesn't work, run that command in a terminal (or restart the PC), then reload this page.</p>
   </div>
-  <h1>Controller Wake</h1>
+  <h1>Controller Bridge for SteamOS</h1>
   <p class="sub">When a controller connects, wake this PC if needed, turn on the TV and switch to the right HDMI input.</p>
 
   <section data-page="overview" class="card">
@@ -144,36 +203,47 @@
     <div id="checks" style="margin-top:12px"></div>
   </section>
 
+  <section data-page="overview" class="card">
+    <div class="row" style="align-items:center">
+      <h2 style="margin:0">Health check</h2>
+      <button class="fit" id="health-run">Check again</button>
+      <button class="fit primary" id="health-fix" style="display:none">Repair</button>
+    </div>
+    <p class="hint">Confirms that nothing has been undone, for example by a SteamOS update. Repair may ask for your password on the PC's desktop.</p>
+    <div id="health-rows"></div>
+    <div class="msg" id="health-msg" role="status"></div>
+  </section>
+
   <section data-page="controllers" class="card">
-    <h2>1. Controllers</h2>
-    <div class="split"><div>
-    <label for="adapter" style="margin-top:0">Bluetooth adapter</label>
-    <select id="adapter"></select>
-    <div class="msg" id="adapter-msg"></div>
-    <p class="hint">Use the USB Bluetooth adapter that came with the controller, plugged straight into a USB port on the back of the PC (HORI advises against USB hubs). The controller must be paired on this adapter.</p>
-    <p class="hint">Any controller below connecting turns on the TV.</p>
-    <div id="ctrl-list" style="margin-top:10px"></div>
-    </div><div>
-    <label for="dev">Add a controller</label>
-    <div class="row" id="add-row">
-      <select id="dev"><option value="">Loading…</option></select>
-      <button class="fit" id="dev-add">Pair &amp; add</button>
-      <button class="fit" id="dev-scan">Scan for controllers</button>
+    <div class="ctrl-top">
+      <h2>Controllers</h2>
+      <details class="menu" id="add-menu">
+        <summary>+ Add controller ▾</summary>
+        <div>
+          <button id="add-bt">Bluetooth controller</button>
+          <button id="add-usb">USB dongle or cable</button>
+        </div>
+      </details>
     </div>
-    <div class="msg" id="ctrl-msg"></div>
-    <details open style="margin-top:6px"><summary>How to add a controller</summary>
-      <ol>
-        <li>Put the controller in Bluetooth pairing mode: per HORI's manual, hold the pairing button for 3 seconds.</li>
-        <li>Click <b>Scan for controllers</b> and wait about 8 seconds. Devices already paired with this PC are listed too.</li>
-        <li>Choose your controller in the list and click <b>Pair &amp; add</b>.</li>
-        <li>It then appears in the list at the top of this section. The green <b>Monitoring</b> note means the app is watching it. To confirm, switch the controller off and on: its line shows the time of the last event, and the Log says it connected.</li>
-      </ol></details>
-    <label for="mac">…or type a Bluetooth address</label>
-    <div class="row">
-      <input id="mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
-      <button class="fit" id="mac-add">Add</button>
-    </div>
-    </div></div>
+    <div class="row notice" id="wake-row" style="display:none"><button class="fit primary" id="wake-all">Let these controllers wake the PC</button><span class="outside">Type your password in the prompt on the PC's desktop.</span></div>
+    <div class="row notice" id="helper-row" style="display:none"><button class="fit primary" id="helper-update">Update helper</button><span class="hint">“Show in Steam as” is still running an older version.</span><span class="outside">Type your password in the prompt on the PC's desktop, then switch each controller off and on.</span></div>
+    <div class="picks" id="picks" role="group" aria-label="Choose a controller"></div>
+    <div class="msg" id="list-msg" role="status"></div>
+    <div id="ctrl-list"></div>
+    <details style="margin-top:6px"><summary>About “Show in Steam as”</summary>
+      <p class="hint">Steam shows the buttons and features of the model you choose, whatever the controller really is. Press Apply, enter your password on the PC's desktop, then switch the controller off and on.</p>
+      <p class="hint">A controller can only pass on what it sends. If it has no motion sensor or touchpad, or keeps its back buttons to itself (X-input mode does), those stay unused. The same goes for vibration: Steam may offer rumble and ping for the model you chose, but they do nothing if the controller has no vibration in its current mode.</p>
+      <p class="hint">The 8BitDo Ultimate 2.4G makes you choose: X-input mode has vibration but doesn't send L4 and R4, and D-input mode is the other way round.</p>
+    </details>
+    <details style="margin-top:6px"><summary>About “Turn off”</summary>
+      <p class="hint">Works for Bluetooth controllers: the PC ends the connection, and nearly all controllers then switch themselves off. A few try to reconnect instead. Controllers on a USB dongle have no common way to be switched off from the PC, so they don't have the button: hold their own power button.</p>
+    </details>
+  </section>
+
+  <section data-page="controllers" class="card">
+    <h2>When controllers connect</h2>
+    <p class="hint" style="margin-top:0">The TV turns on when any controller you have added connects.</p>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="usb_resleep" style="width:auto"> Go back to sleep if the PC woke only because a USB controller switched itself off</label>
     <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="guide_switch" style="width:auto"> Pressing the Steam/Guide button also switches the TV to the PC's HDMI input (turning the TV on if it's off)</label>
   </section>
 
@@ -239,15 +309,15 @@
     <h2>If the controller can't wake the PC</h2>
     <p class="hint" style="margin-top:0">Some PCs or controllers can't wake from Bluetooth. Fallback: let Home Assistant wake the PC with Wake-on-LAN instead. The app still turns on the TV once the PC is awake.</p>
     <ol>
-      <li>In the BIOS, enable Wake on LAN (sometimes “Power on by PCI-E” or “Resume by LAN”). The app can't change the BIOS.</li>
+      <li><b>Outside this app:</b> in the BIOS, enable Wake on LAN (sometimes “Power on by PCI-E” or “Resume by LAN”). The app can't change the BIOS.</li>
       <li>Click the button below to switch on Wake-on-LAN for this PC's wired network connection.</li>
-      <li>In Home Assistant add this to <code>configuration.yaml</code> and restart it:</li>
+      <li><b>Outside this app:</b> in Home Assistant add this to <code>configuration.yaml</code> and restart it:</li>
     </ol>
     <div class="row" style="margin-top:10px"><button class="fit" id="wol-enable">Enable Wake-on-LAN on this PC</button><span id="wol-result" class="hint"></span></div>
     <label for="wol-if">This PC's wired network adapter</label>
     <select id="wol-if"></select>
     <div class="cmd"><pre id="wol-yaml">…</pre><button class="fit" id="wol-copy">Copy</button></div>
-    <ol start="4"><li>Make an automation in Home Assistant that turns on <code>switch.steam_box</code> when your controller is detected (for example through a Bluetooth proxy or presence sensor in range). Only you can set that trigger up, because it depends on what hardware your Home Assistant has.</li></ol>
+    <ol start="4"><li><b>Outside this app:</b> make an automation in Home Assistant that turns on <code>switch.steam_box</code> when your controller is detected (for example through a Bluetooth proxy or presence sensor in range). Only you can set that trigger up, because it depends on what hardware your Home Assistant has.</li></ol>
   </section>
 
   <section data-page="system" class="card">
@@ -263,14 +333,24 @@
     <p class="hint">The connection is not encrypted, so use this only on a home network you trust, choose a password you don't use anywhere else, and don't forward port 8484 on your router.</p>
   </section>
 
+  <section data-page="system" class="card">
+    <h2>Backup and restore</h2>
+    <p class="hint" style="margin-top:0">Saves your controllers, profiles, button set-ups, pictures, drawings and vibration settings to one file. Passwords, tokens and TV settings are left out.</p>
+    <div class="row" style="margin-top:10px"><button class="fit" id="backup-save">Download backup</button></div>
+    <label for="backup-file">Restore from a backup file</label>
+    <input type="file" id="backup-file" accept=".json,application/json">
+    <div class="row" style="margin-top:10px"><button class="fit" id="backup-load" disabled>Replace current controller settings</button></div>
+    <div class="msg" id="backup-msg" role="status"></div>
+  </section>
+
   <section data-page="system" class="card" id="uninstall-card">
     <h2>Uninstall</h2>
     <p class="hint" style="margin-top:0">Removes the background service, menu entries and the app's installed files. Choose what else to remove:</p>
     <label class="tick"><input type="checkbox" id="un-settings" checked> My settings, including the saved Home Assistant token</label>
-    <label class="tick"><input type="checkbox" id="un-rules" checked> The wake-from-sleep rule (asks for your password)</label>
+    <label class="tick"><input type="checkbox" id="un-rules" checked> The wake-from-sleep rules (asks for your password)</label>
     <label class="tick"><input type="checkbox" id="un-linger"> Turn off “keep running without a login” (leave unticked if anything else you run relies on it)</label>
     <label class="tick"><input type="checkbox" id="un-wol"> Put Wake-on-LAN back to the default (only if you used the fallback)</label>
-    <button class="danger" id="un-go" style="margin-top:8px">Uninstall Controller Wake…</button>
+    <button class="danger" id="un-go" style="margin-top:8px">Uninstall Controller Bridge for SteamOS…</button>
     <div class="msg" id="un-msg"></div>
     <details style="margin-top:8px"><summary>Uninstall by hand (if the button doesn't work)</summary>
       <p class="hint">Run these in a terminal. The last line removes the wake-from-sleep rule and needs your password.</p>
@@ -279,6 +359,7 @@ rm -f ~/.config/systemd/user/controller-wake.service
 rm -rf ~/.local/share/controller-wake
 rm -f ~/.local/share/applications/controller-wake.desktop
 rm -rf ~/.config/controller-wake    # optional: also deletes your saved settings and token
+sudo bash ~/.local/share/controller-wake/setup-controllers.sh remove   # only if you used USB controllers or “Show in Steam as”; run this one first
 sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
     </details>
   </section>
@@ -290,12 +371,168 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
 </main>
 </div>
 
+<dialog id="pics" aria-labelledby="pics-title">
+  <div class="dlg" id="pics-main">
+    <header>
+      <h2 id="pics-title">Button pictures</h2>
+      <p class="hint" id="pics-sub"></p>
+      <label class="tick" style="margin-bottom:0"><input type="checkbox" id="pics-on"> Use these pictures</label>
+      <div class="row" style="margin-top:8px"><select id="pics-from" aria-label="Start from another look"></select></div>
+    </header>
+    <div class="body" id="pics-rows"></div>
+    <footer>
+      <div class="msg" id="pics-msg" role="status"></div>
+      <button id="pics-reset">All back to Steam's</button>
+      <button id="pics-close">Close</button>
+      <button class="primary" id="pics-save">Save</button>
+    </footer>
+  </div>
+  <div class="dlg" id="pics-pick" style="display:none">
+    <header>
+      <h2 id="pick-title"></h2>
+      <div class="row" style="margin-top:8px">
+        <input id="pick-find" placeholder="Search Steam's pictures, e.g. l4, home, sd" aria-label="Search Steam's pictures">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="pick-text" maxlength="4" placeholder="Or type a label, e.g. M1" aria-label="Label text">
+        <select id="pick-shape" class="fit" aria-label="Label shape" style="width:auto"><option value="pill">Pill</option><option value="circle">Circle</option><option value="plain">Text only</option></select>
+        <button class="fit" id="pick-label">Use label</button>
+      </div>
+      <label for="pick-file">Or upload an image (SVG or PNG, one colour on a transparent background works best)</label>
+      <input type="file" id="pick-file" accept=".svg,.png,image/svg+xml,image/png">
+    </header>
+    <div class="body"><div class="pgrid" id="pick-grid"></div></div>
+    <footer><div class="msg" id="pick-msg" role="status"></div><button id="pick-back">Back</button></footer>
+  </div>
+</dialog>
+
+<dialog id="add" aria-labelledby="add-title">
+  <div class="dlg">
+    <header><h2 id="add-title">Add a controller</h2></header>
+    <div class="body">
+    <div id="pane-bt" ><div>
+    <label for="adapter">Bluetooth adapter</label>
+    <select id="adapter"></select>
+    <div class="msg" id="adapter-msg"></div>
+    <p class="hint">If the controller came with a USB Bluetooth adapter, use that one, plugged straight into a USB port on the back of the PC, not a hub. The controller must be paired on this adapter.</p>
+    </div><div>
+    <label for="dev">Controller</label>
+    <div class="row" id="add-row">
+      <select id="dev"><option value="">Loading…</option></select>
+      <button class="fit" id="dev-add">Pair &amp; add</button>
+      <button class="fit" id="dev-scan">Scan for controllers</button>
+    </div>
+    <div class="msg" id="ctrl-msg"></div>
+    <details style="margin-top:6px"><summary>Show steps</summary>
+      <ol>
+        <li><b>On the controller (outside this app):</b> put it in Bluetooth pairing mode, usually by holding its pairing button for 3 seconds (see its manual).</li>
+        <li>Click <b>Scan for controllers</b> and wait about 8 seconds. Devices already paired with this PC are listed too.</li>
+        <li>Choose your controller in the list and click <b>Pair &amp; add</b>. It is then selected on the Controllers page.</li>
+      </ol></details>
+    <label for="mac">…or type a Bluetooth address</label>
+    <div class="row">
+      <input id="mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
+      <button class="fit" id="mac-add">Add</button>
+    </div>
+    </div></div>
+    <div id="pane-usb" style="display:none">
+    <label for="usb-dev">Controller</label>
+    <div class="row" id="usb-row">
+      <select id="usb-dev"><option value="">Loading…</option></select>
+      <button class="fit" id="usb-add">Add</button>
+      <button class="fit" id="usb-refresh">Look again</button>
+    </div>
+    <div class="msg" id="usb-msg"></div>
+    <p class="hint">Plug in the dongle or cable and switch the controller on, so that it shows up here.</p>
+    </div>
+    </div>
+    <footer><button id="add-close">Close</button></footer>
+  </div>
+</dialog>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="dlg">
+    <header><h2 id="guide-title">Guided setup</h2><p class="hint" id="guide-step"></p></header>
+    <div class="body" id="guide-body"></div>
+    <footer><div class="msg" id="guide-msg" role="status"></div><button id="guide-close">Close</button><button id="guide-back">Back</button><button class="primary" id="guide-next">Next</button></footer>
+  </div>
+</dialog>
+
+<dialog id="look" aria-labelledby="look-title">
+  <div class="dlg">
+    <header>
+      <h2 id="look-title">Name and drawing</h2>
+      <label for="look-name">Name</label>
+      <input id="look-name" maxlength="40" autocomplete="off">
+      <p class="hint" id="look-hint"></p>
+    </header>
+    <div class="body" id="look-body">
+      <p class="hint">Drawing on Steam's controller test screen on the controls screen shown as a game starts, and in the Resume Game menu. Choosing one switches on Steam's debugging connection: while it is on, any program on this PC can control Steam. Steam's choice on every controller switches it off again.</p>
+      <div class="pgrid" id="look-grid" role="group" aria-label="Test screen drawing"></div>
+      <p class="hint">Your own drawing (SVG). Shapes with an id such as bButtonSouth, bDPadUp or bLeftStick light up.</p>
+      <input type="file" id="look-file" accept=".svg,image/svg+xml">
+      <button id="look-delete">Delete chosen drawing</button>
+    </div>
+    <footer>
+      <div class="msg" id="look-msg" role="status"></div>
+      <button id="look-close">Close</button>
+      <button class="primary" id="look-save">Save</button>
+    </footer>
+  </div>
+</dialog>
+
+<dialog id="custom" aria-labelledby="custom-title">
+  <div class="dlg">
+    <header>
+      <h2 id="custom-title">Set up buttons</h2>
+      <p class="hint">Press each button on the controller once, then choose what Steam should see it as. Sticks and analog triggers already work. Steam receives the presses too, so use a phone, or leave Steam on a screen where that does no harm.</p>
+    </header>
+    <div class="body"><div class="outside">GameSir pads: their extra buttons send nothing until you give them a key combination. In the <b>GameSir Connect</b> app, set each one to Ctrl+Alt+1 to 6 (or a combination of your own) and save it to the controller. 8BitDo pads: if a button does nothing, switch the controller to another mode.</div><div id="custom-rows"></div></div>
+    <footer>
+      <div class="msg" id="custom-msg" role="status"></div>
+      <button id="custom-close">Close</button>
+      <button class="primary" id="custom-save">Save</button>
+    </footer>
+  </div>
+</dialog>
+
+<dialog id="check" aria-labelledby="check-title">
+  <div class="dlg">
+    <header>
+      <h2 id="check-title">Check-up</h2>
+      <p class="hint" id="check-sub"></p>
+    </header>
+    <div class="body">
+      <label for="check-rumble">Vibration strength: <span id="check-rumble-value">100%</span></label>
+      <input type="range" id="check-rumble" min="0" max="150" step="10">
+      <div class="row" style="margin-top:8px">
+        <button class="fit" id="check-buzz">Test vibration</button>
+        <button class="fit" id="check-felt">I felt it</button>
+        <button class="fit" id="check-notfelt">I felt nothing</button>
+      </div>
+      <div id="check-light">
+        <label for="check-color">Light colour</label>
+        <div class="row"><input type="color" class="fit" id="check-color"><button class="fit" id="check-nocolor">Let the game choose</button></div>
+      </div>
+      <p class="hint">Now press every button, move both sticks, pull both triggers and tilt the controller. Steam receives the presses too, so leave it on a screen where that does no harm.</p>
+      <p class="hint">Tap any button your controller doesn’t have, to skip it. Tap it again to bring it back.</p>
+      <div class="cgrid" id="check-grid"></div>
+      <div id="check-tips"></div>
+    </div>
+    <footer>
+      <div class="msg" id="check-msg" role="status"></div>
+      <button id="check-again">Start again</button>
+      <button class="primary" id="check-close">Close</button>
+    </footer>
+  </div>
+</dialog>
+
 <div class="bar"><span id="toast"></span><button class="primary" id="save">Save settings</button></div>
 
 <script>
 const $ = id => document.getElementById(id);
 
-const UI_VERSION = '20';
+const UI_VERSION = '59';
 const FIELDS = {
   adapter:['controller','adapter'],
   ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],
@@ -311,6 +548,9 @@ let adapters = [];          // Bluetooth adapters found on this PC
 let allDevices = [];        // devices BlueZ knows, across all adapters
 let adaptersLoaded = false;
 let controllers = [];      // [{mac, name}]
+let usbControllers = [];   // [{id, name}]
+let info = {gamepads: [], modes: {}, notes: {}, steam: [], spoofed: {}, identities: [], spoof_running: false, spoof_outdated: false, wake: {}};
+let infoLoaded = false;
 let connected = {};        // mac -> bool, from the watcher
 let entities = [];
 let entitiesLoaded = false;
@@ -375,7 +615,7 @@ $('timing-reset').onclick = () => {
 };
 
 function collect() {
-  const patch = {controller: {devices: controllers, guide_switch: $('guide_switch').checked ? 1 : 0}};
+  const patch = {controller: {devices: controllers, usb_devices: usbControllers, usb_resleep: $('usb_resleep').checked ? 1 : 0, guide_switch: $('guide_switch').checked ? 1 : 0}};
   for (const [id, [sec, key]] of Object.entries(FIELDS)) (patch[sec] = patch[sec] || {})[key] = $(id).value;
   patch.tv.sleep_off = $('sleep_off').checked ? 1 : 0;
   for (const t of timingSpec) {
@@ -410,12 +650,13 @@ function renderChecks(checks) {
     box.append(head);
     const body = el('div', 'chk-body');
     if (c.detail) body.append(el('div', 'hint', c.detail));
+    if (c.outside && c.status !== 'ok') body.append(el('div', 'outside', c.outside));
     const acts = el('div', 'chk-actions');
     if (c.action && c.status !== 'ok') {
       const b = el('button', 'primary', c.action.label);
       b.onclick = () => busy(b, async () => {
         toast('Working…'); await api(c.action.endpoint, c.action.body || {});
-        toast('Done', 'ok'); await loadChecks(); refreshStatus();
+        toast('Done', 'ok'); await loadChecks(); loadControllers().catch(() => {}); refreshStatus();
       });
       acts.append(b);
     }
@@ -445,41 +686,259 @@ function renderChecks(checks) {
 }
 
 // ---- controllers
+function allControllers() {
+  return [...controllers.map(c => ({key: c.mac, name: c.name, bt: true})), ...usbControllers.map(c => ({key: c.id, name: c.name, bt: false}))];
+}
+function listMsg(text, kind) { const m = $('list-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+async function msgBusy(btn, msg, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { msg('✗ ' + e.message, 'bad'); } finally { btn.disabled = false; }
+}
+const listBusy = (btn, fn) => msgBusy(btn, listMsg, fn), usbBusy = (btn, fn) => msgBusy(btn, usbMsg, fn);
+function usbMsg(text, kind) { const m = $('usb-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+function warnLine(text) { const w = el('span', '', '⚠ ' + text); w.style.color = 'var(--warn)'; return w; }
+
 function renderControllers() {
-  $('ctrl-list').replaceChildren(...(controllers.length ? controllers.map(c => {
-    const row = el('div', 'ctrl');
-    const who = el('div', 'who'); const ev = events[c.mac];
-    const seen = !watcherOk ? '⚠ Not monitored yet: the Bluetooth listener is not running (see Status on the Overview)'
-      : ev ? `● Monitoring · last event ${ev.time}: ${ev.state}`
-           : '● Monitoring · no events yet. Switch the controller off and on to test';
-    const sp = el('span', '', seen); sp.style.color = watcherOk ? 'var(--ok)' : 'var(--warn)';
-    who.append(el('b', '', c.name || 'Controller'), el('span', '', c.mac), sp);
-    let fix = null;
-    const others = allDevices.filter(d => d.mac === c.mac && d.paired && adapterAddr() && d.adapter && d.adapter !== adapterAddr());
-    if (others.length) {
-      const w = el('span', '', '⚠ Also paired with ' + others.map(o => o.hci || 'another adapter').join(', ') + ' — it may reconnect there instead of your chosen adapter.');
-      w.style.color = 'var(--warn)'; who.append(w);
-      fix = el('button', '', 'Remove from other adapters');
-      fix.onclick = () => ctrlBusy(fix, async () => {
-        const r = await api('/api/bt/unpair-others', {mac: c.mac}); await loadDevices(); loadChecks();
-        ctrlMsg(`✓ Removed it from ${r.removed} other adapter(s). Switch the controller on and it will connect to the chosen adapter.`, 'ok');
+  $('ctrl-list').replaceChildren(...allControllers().map(c => {
+    const row = el('div', 'ctrl'), who = el('div', 'who'), tags = el('div', 'tags');
+    row.dataset.key = c.key;
+    const mode = info.modes[c.key];
+    const modeTag = el('span', 'pill mode', 'Protocol: ' + (mode || 'switch it on to find out'));
+    modeTag.title = 'The protocol the controller itself is using';
+    const state = el('span', 'pill'); state.dataset.live = 'state';
+    tags.append(modeTag, el('span', 'pill', c.bt ? 'Bluetooth' : 'USB'), state);
+    const pad = info.gamepads.find(g => g.key === c.key);
+    if (pad && pad.battery != null) {
+      const low = pad.battery <= 15 && !pad.charging;
+      tags.append(el('span', 'pill' + (low ? ' warn' : ''), `${low ? '⚠ Low battery' : 'Battery'} ${pad.battery}%${pad.charging ? ', charging' : ''}`));
+    }
+    const seen = el('span'); seen.dataset.live = 'seen';
+    who.append(el('b', '', c.name || 'Controller'), tags, el('span', '', c.key), seen);
+    const wakes = info.wake[c.bt ? 'bluetooth' : 'usb'];
+    if (infoLoaded) who.append(wakes ? el('span', '', '✓ Allowed to wake the PC') : warnLine('Not allowed to wake the PC yet'));
+    if (info.notes[c.key]) who.append(el('span', 'note', 'ⓘ ' + info.notes[c.key]));
+    const buttons = [];
+    if (c.bt) {
+      const others = allDevices.filter(d => d.mac === c.key && d.paired && adapterAddr() && d.adapter && d.adapter !== adapterAddr());
+      if (others.length) {
+        who.append(warnLine('Also paired with ' + others.map(o => o.hci || 'another adapter').join(', ') + ' — it may reconnect there instead of your chosen adapter.'));
+        const fix = el('button', '', 'Remove from other adapters'); buttons.push(fix);
+        fix.onclick = () => listBusy(fix, async () => {
+          const r = await api('/api/bt/unpair-others', {mac: c.key}); await loadDevices(); loadChecks();
+          listMsg(`✓ Removed it from ${r.removed} other adapter(s). Switch the controller on and it will connect to the chosen adapter.`, 'ok');
+        });
+      }
+      const off = el('button', '', 'Turn off'); off.dataset.live = 'off'; buttons.push(off);
+      off.onclick = () => listBusy(off, async () => {
+        await api('/api/controllers/off', {mac: c.key}); await refreshStatus();
+        listMsg(`✓ Disconnected ${c.name || c.key}. It should switch itself off now.`, 'ok');
       });
     }
-    const p = el('span', 'pill'); const on = connected[c.mac]; pill(p, on ? 'connected' : 'not connected', on ? 'ok' : '');
-    const rm = el('button', '', 'Remove');
-    rm.onclick = () => busy(rm, async () => { controllers = controllers.filter(x => x.mac !== c.mac); await save(true); renderControllers(); loadChecks(); });
-    row.append(who, p, ...(fix ? [fix] : []), rm); return row;
-  }) : [el('p', 'hint', 'No controllers yet — add one below.')]));
-  const n = controllers.filter(c => connected[c.mac]).length;
-  pill($('st-ctrl'), controllers.length ? `Controllers: ${n} of ${controllers.length} connected` : 'Controllers: none', n ? 'ok' : '');
+    const cur = info.spoofed[c.key] || '';
+    const nm = el('button', '', 'Name and drawing…');
+    nm.onclick = () => listBusy(nm, () => openLook(c.key));
+    const rm = el('button', '', 'Remove'); buttons.push(rm);
+    rm.onclick = () => listBusy(rm, async () => {
+      // the app also stops showing it as another model, which needs the password
+      if (cur) listMsg('Type your password in the prompt on the PC’s desktop. It is needed to remove its “Show in Steam as” setting.', 'act');
+      const old = [controllers, usbControllers];
+      controllers = controllers.filter(x => x.mac !== c.key); usbControllers = usbControllers.filter(x => x.id !== c.key);
+      try { await save(true); } catch (e) { [controllers, usbControllers] = old; throw e; }
+      await loadControllers(); loadChecks(); listMsg('');
+    });
+    const walk = el('button', '', 'Guided setup'); walk.onclick = () => openGuide(c.key); buttons.unshift(walk);
+    const head = el('div', 'ctrl-head'), acts = el('div', 'acts'); acts.append(...buttons); head.append(who, acts);
+    // what Steam is given for this controller
+    const setting = (title, hint, ...controls) => {
+      const line = el('div', 'set'), what = el('div', 'what'), how = el('div', 'how');
+      what.append(typeof title === 'string' ? el('b', '', title) : title, el('p', 'hint', hint)); how.append(...controls); line.append(what, how); return line;
+    };
+    let sel = null, shown;
+    if (info.steam.includes(c.key)) shown = setting('Show in Steam as', 'A real Steam controller: Steam already supports it fully.');
+    else {
+      sel = el('select'); const lab = el('label', '', 'Show in Steam as'); sel.id = 'as-' + c.key; lab.htmlFor = sel.id;
+      sel.append(opt('', `Itself${mode ? ' (' + mode + ')' : ''}`));
+      for (const brand of new Set(info.identities.map(i => i.brand))) {
+        const g = document.createElement('optgroup'); g.label = brand;
+        g.append(...info.identities.filter(i => i.brand === brand).map(i => opt(i.key, i.name))); sel.append(g);
+      }
+      sel.value = cur;
+      const go = el('button', 'primary', 'Apply'); go.disabled = true;
+      sel.onchange = () => { go.disabled = sel.value === cur; };
+      go.onclick = async () => {
+        await listBusy(go, async () => {
+          listMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+          await api('/api/controllers/spoof', {key: c.key, identity: sel.value}); await loadControllers(); loadChecks();
+          listMsg('Done. Now switch the controller off and on again so Steam picks it up.', 'act');
+        });
+      };
+      shown = setting(lab, 'The controller model Steam thinks this is. It decides the buttons and features Steam offers.', sel, go);
+      const how = shown.querySelector('.how');
+      if (cur === 'generic') {
+        const set = el('button', '', 'Set up buttons…');
+        set.onclick = () => listBusy(set, () => openCustom(c.key)); how.append(set);
+      }
+      if (cur && infoLoaded && !info.spoof_running) how.append(warnLine('The helper service is not running, so Steam sees the real controller.'));
+    }
+    const glyphs = el('button', '', 'Button pictures…');
+    glyphs.onclick = () => listBusy(glyphs, () => {   // the profile chosen in the list, applied or not
+      const profile = (sel && sel.value) || (info.profiles || {})[c.key];
+      if (!profile) throw new Error('Switch the controller on once, or choose a profile under “Show in Steam as”.');
+      return openPictures(profile);
+    });
+    const check = el('button', '', 'Check-up…');
+    check.onclick = () => listBusy(check, () => openCheck(c.key));
+    row.append(head, el('h3', '', 'What Steam gets'), shown,
+      setting('Name and test-screen drawing', 'What Steam calls it, and the picture on its controller test screen.', nm),
+      setting('Button pictures', 'The pictures Steam shows for its buttons.', glyphs),
+      setting('Vibration, lights and button check', 'Set the vibration strength and light colour, and see which buttons arrive.', check));
+    const others = allControllers().filter(o => o.key !== c.key);
+    if (others.length) {
+      const from = el('select'), copy = el('button', '', 'Copy'); copy.disabled = true; from.setAttribute('aria-label', 'Controller to copy from');
+      from.append(opt('', 'Choose a controller…'), ...others.map(o => opt(o.key, `${o.name || o.key}${info.modes[o.key] ? ' (' + info.modes[o.key] + ')' : ''}`)));
+      from.onchange = () => { copy.disabled = !from.value; };
+      copy.onclick = () => listBusy(copy, async () => {
+        listMsg('If a password prompt appears on the PC’s desktop, type your password there.', 'act');
+        await api('/api/copy', {from: from.value, to: c.key}); await loadControllers(); loadChecks();
+        listMsg('✓ Copied. Switch the controller off and on so Steam picks it up.', 'ok');
+      });
+      row.append(setting('Copy settings from another controller', 'Its profile, button set-up, drawing, vibration and light colour. The name stays.', from, copy));
+    }
+    return row;
+  }));
+  if (!allControllers().length) $('ctrl-list').append(el('p', 'hint', 'No controllers yet. Use “Add controller” above.'));
+  const need = (controllers.length && !info.wake.bluetooth) || (usbControllers.length && !info.wake.usb);
+  $('wake-row').style.display = infoLoaded && need ? '' : 'none';
+  $('helper-row').style.display = info.spoof_outdated && Object.keys(info.spoofed).length ? '' : 'none';
+  renderPicks(); updateControllers();
 }
+let picked = '';   // the controller whose settings are on screen
+function renderPicks() {
+  const all = allControllers();
+  if (!all.some(c => c.key === picked)) picked = (all.find(c => connected[c.key]) || all[0] || {}).key || '';
+  $('picks').replaceChildren(...all.map(c => {
+    const b = el('button'), name = el('b', '', c.name || 'Controller'), sub = el('small');
+    b.dataset.key = c.key; const dot = el('span', 'dot', '● '); dot.dataset.live = 'dot'; name.prepend(dot);
+    sub.textContent = [info.modes[c.key], c.bt ? 'Bluetooth' : 'USB ' + c.key].filter(Boolean).join(' · ');
+    b.append(name, sub); b.onclick = () => { picked = c.key; listMsg(''); showPicked(); };
+    return b;
+  }));
+  showPicked();
+}
+function showPicked() {
+  for (const b of $('picks').children) { const on = b.dataset.key === picked; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
+  for (const row of $('ctrl-list').querySelectorAll('.ctrl')) row.hidden = row.dataset.key !== picked;
+}
+function updateControllers() {   // only the live parts, so an open dropdown isn't reset every few seconds
+  const all = allControllers();
+  for (const row of $('ctrl-list').querySelectorAll('.ctrl')) {
+    const c = all.find(x => x.key === row.dataset.key); if (!c) continue;
+    const part = n => row.querySelector(`[data-live=${n}]`), on = connected[c.key], ev = events[c.key], ok = !c.bt || watcherOk;
+    pill(part('state'), on ? 'connected' : 'not connected', on ? 'ok' : '');
+    part('seen').textContent = !ok ? '⚠ Not monitored yet: the Bluetooth listener is not running (see Status on the Overview)'
+      : ev ? `● Monitoring · last event ${ev.time}: ${ev.state}` : '● Monitoring · no events yet. Switch the controller off and on to test';
+    part('seen').style.color = ok ? 'var(--ok)' : 'var(--warn)';
+    if (part('off')) part('off').style.display = on ? '' : 'none';
+  }
+  for (const b of $('picks').children) b.querySelector('[data-live=dot]').style.display = connected[b.dataset.key] ? '' : 'none';
+  const n = all.filter(c => connected[c.key]).length;
+  pill($('st-ctrl'), all.length ? `Controllers: ${n} of ${all.length} connected` : 'Controllers: none', n ? 'ok' : '');
+}
+function renderUsbChoices() {
+  const seen = new Set(usbControllers.map(c => c.id)), list = [];
+  for (const g of info.gamepads) if (!g.bluetooth && !seen.has(g.key)) { seen.add(g.key); list.push(g); }
+  $('usb-dev').replaceChildren(opt('', list.length ? 'Choose a controller…' : 'No new USB controller found. Switch it on, then look again'),
+    ...list.map(g => { const o = opt(g.key, `${g.name} — ${g.mode} (USB ${g.key})`); o.dataset.name = g.name; return o; }));
+  if (list.length === 1) $('usb-dev').value = list[0].key;
+}
+async function loadControllers() {
+  info = await api('/api/controllers'); infoLoaded = true; renderControllers(); renderUsbChoices();
+}
+function showAddPane(usb) {
+  $('pane-bt').style.display = usb ? 'none' : ''; $('pane-usb').style.display = usb ? '' : 'none';
+  $('add-title').textContent = usb ? 'Add a USB controller' : 'Add a Bluetooth controller';
+  ctrlMsg(''); usbMsg(''); $('add-menu').open = false; $('add').showModal();
+}
+$('add-bt').onclick = () => showAddPane(false);
+$('add-usb').onclick = e => { showAddPane(true); usbBusy(e.target, loadControllers); };
+$('add-close').onclick = () => $('add').close();
+document.addEventListener('click', e => { if (!$('add-menu').contains(e.target)) $('add-menu').open = false; });
+function added(key) {   // show the new controller's settings
+  picked = key; $('add').close(); renderPicks(); listMsg('✓ Added. It is now being monitored.', 'ok');
+  openGuide(key);
+}
+
+// ---- guided setup: the same three choices as on the page, one at a time
+let guide = null;
+const guideMsg = (text, kind) => { const m = $('guide-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+function openGuide(key) { guide = {key, step: 0}; guideMsg(''); renderGuide(); $('guide').showModal(); }
+function renderGuide() {
+  const c = allControllers().find(x => x.key === guide.key), cur = info.spoofed[c.key] || '', body = $('guide-body');
+  const text = t => el('p', '', t), steam = info.steam.includes(c.key);
+  $('guide-title').textContent = 'Guided setup: ' + (c.name || 'Controller');
+  $('guide-step').textContent = `Step ${guide.step + 1} of 3 — ` + ['What Steam sees', 'Name and drawing', 'Check the buttons'][guide.step];
+  $('guide-back').hidden = !guide.step; $('guide-next').textContent = guide.step === 2 ? 'Finish' : 'Next';
+  if (guide.step === 0) {
+    if (steam) { body.replaceChildren(text('This is a real Steam controller, which Steam already supports fully. Nothing to choose here.')); return; }
+    const sel = el('select'), go = el('button', 'primary', 'Apply'), row = el('div', 'row'); go.disabled = true; go.className = 'fit primary';
+    sel.setAttribute('aria-label', 'Show in Steam as');
+    sel.append(opt('', 'Itself'), ...info.identities.map(i => opt(i.key, i.name))); sel.value = cur;
+    sel.onchange = () => { go.disabled = sel.value === cur; };
+    go.onclick = () => msgBusy(go, guideMsg, async () => {
+      guideMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+      await api('/api/controllers/spoof', {key: c.key, identity: sel.value}); await loadControllers(); loadChecks(); renderGuide();
+      guideMsg('✓ Applied. Switch the controller off and on so Steam picks it up.', 'ok');
+    });
+    row.append(sel, go);
+    body.replaceChildren(text('Choose the controller model Steam should think this is, then press Apply. Keep “Itself” if Steam already gets its buttons right.'), row);
+    if (cur === 'generic') {
+      const set = el('button', '', 'Set up buttons…'); set.onclick = () => msgBusy(set, guideMsg, () => openCustom(c.key)); body.append(set);
+    }
+  } else {
+    const look_ = guide.step === 1, b = el('button', 'primary', look_ ? 'Choose name and drawing…' : 'Check the buttons…');
+    b.onclick = () => msgBusy(b, guideMsg, () => look_ ? openLook(c.key) : openCheck(c.key));
+    body.replaceChildren(text(look_ ? 'Give the controller the name Steam should use, and pick the drawing for its test screen.'
+      : 'Press each button your controller has to see that it arrives, and try the vibration. Tap the ones it doesn’t have to skip them. You can finish at any point.'), b);
+  }
+}
+$('guide-next').onclick = () => { guideMsg(''); if (guide.step === 2) return $('guide').close(); guide.step++; renderGuide(); };
+$('guide-back').onclick = () => { guideMsg(''); guide.step--; renderGuide(); };
+$('guide-close').onclick = () => $('guide').close();
+
+// ---- backup and restore
+const backupMsg = (text, kind) => { const m = $('backup-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+$('backup-save').onclick = e => msgBusy(e.target, backupMsg, async () => {
+  const data = await api('/api/backup'), a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
+  a.download = `controller-bridge-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
+  backupMsg('✓ Backup downloaded.', 'ok');
+});
+$('backup-file').onchange = e => { $('backup-load').disabled = !e.target.files[0]; backupMsg(''); };
+$('backup-load').onclick = e => msgBusy(e.target, backupMsg, async () => {
+  let backup;
+  try { backup = JSON.parse(await $('backup-file').files[0].text()); } catch (err) { throw new Error('That file isn’t a backup from this app.'); }
+  backupMsg('If a password prompt appears on the PC’s desktop, type your password there.', 'act');
+  const r = await api('/api/restore', {backup});
+  if (r.problems.length) backupMsg('Restored, except: ' + r.problems.join(' '), 'bad');
+  else { backupMsg('✓ Restored. Reloading…', 'ok'); setTimeout(() => location.reload(), 1500); }
+});
+$('wake-all').onclick = e => listBusy(e.target, async () => {
+  listMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+  await api('/api/setup/wake', {}); await loadControllers(); loadChecks(); listMsg('✓ These controllers may now wake the PC.', 'ok');
+});
+$('helper-update').onclick = e => listBusy(e.target, async () => {
+  listMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+  await api('/api/controllers/update', {}); await loadControllers(); loadChecks();
+  listMsg('Helper updated. Now switch the controller off and on again.', 'act');
+});
+
 async function addController(mac, name) {
   mac = mac.trim().toUpperCase();
   if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) throw new Error('Address must look like AA:BB:CC:DD:EE:FF');
   if (controllers.some(c => c.mac === mac)) throw new Error('That controller is already in the list');
   controllers = [...controllers, {mac, name: name || ''}];
   try { await save(true); } catch (e) { controllers = controllers.filter(c => c.mac !== mac); throw e; }
-  renderControllers(); loadChecks(); toast('Added', 'ok');
+  await loadControllers(); loadChecks(); added(mac);
 }
 function adapterAddr() { return $('adapter').value; }
 function adapterLabel(a) {
@@ -511,7 +970,7 @@ async function loadAdapters() {
   updateAdapterMsg();
 }
 function needAdapter() {
-  if (adapters.length > 1 && !adapterAddr()) throw new Error('Choose your Bluetooth adapter first (the first dropdown in this section).');
+  if (adapters.length > 1 && !adapterAddr()) throw new Error('Choose your Bluetooth adapter first.');
 }
 function renderDeviceList(keep) {
   const a = adapterAddr();
@@ -564,6 +1023,436 @@ async function loadSources() {
     `No HDMI inputs listed (player is ${s.state}). Turn the TV on, pick the SmartThings player above, or type the name yourself.`;
 }
 
+// ---- button pictures
+let glyphLib = null;   // {name: svg}, Steam's own pictures
+let ed = null;         // the controller being edited
+const svgUrl = s => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s);
+const picsMsg = (text, kind) => { const m = $('pics-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+const pickMsg = (text, kind) => { const m = $('pick-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+const bytes = s => new TextEncoder().encode(s).length;
+// what will actually be written: Steam's picture if it fits this button's space, else the redrawn one
+function choiceSvg(c, row) { const s = c.pic && glyphLib[c.pic]; return s && (!c.svg || bytes(s) <= row.size) ? s : c.svg; }
+// One of Steam's pictures for a button: as it is if it fits, redrawn as an outline if not, null if even that is too big.
+async function steamChoice(name, row) {
+  const s = glyphLib[name];
+  if (!s) return null;
+  if (bytes(s) <= row.size) return {pic: name};
+  const doc = new DOMParser().parseFromString(s, 'image/svg+xml').documentElement;
+  doc.setAttribute('width', 256); doc.setAttribute('height', 256);
+  const img = await loadImage(svgUrl(new XMLSerializer().serializeToString(doc)));
+  for (const n of [64, 56, 48, 40, 32, 28, 24]) { const svg = traceImage(img, n, row.size); if (svg) return {pic: name, svg}; }
+  return null;
+}
+function picBox(svg, changed) {
+  const b = el('div', 'pic' + (changed ? ' new' : '')), i = el('img'); i.alt = '';
+  if (svg) i.src = svgUrl(svg);
+  b.append(i); return b;
+}
+async function openPictures(key) {
+  glyphLib = glyphLib || (await api('/api/glyphs/pictures')).pictures;
+  ed = await api('/api/glyphs?entity=' + encodeURIComponent(key));
+  ed.dirty = false;
+  $('pics-on').checked = ed.on;
+  $('pics-title').textContent = 'Button pictures — ' + ed.name;
+  $('pics-sub').textContent = `For every controller shown to Steam as this profile. Steam draws it as: ${ed.shown_as}. ` +
+    (ed.used_by.length ? `Used by: ${ed.used_by.join(', ')}.` : 'No controller uses it yet: what you save applies once you choose it under “Show in Steam as” and press Apply.');
+  const from = $('pics-from');
+  from.replaceChildren(opt('', 'Start from another look…'));
+  for (const [label, list] of [['Your other profiles', ed.sets.map((s, i) => ['set:' + i, s.name])],
+                               ['Steam\'s looks', Object.keys(ed.looks).map(n => ['look:' + n, n])]]) {
+    if (!list.length) continue;
+    const g = document.createElement('optgroup'); g.label = label; g.append(...list.map(([v, t]) => opt(v, t))); from.append(g);
+  }
+  picsMsg(ed.restart ? 'Restart Steam to see the last change.' : '', ed.restart ? 'act' : '');
+  renderPictures(); showPicker(false);
+  $('pics').showModal();
+}
+function setChoice(row, choice) {
+  for (const id of row.ids) { if (choice) ed.pics[id] = choice; else delete ed.pics[id]; }
+  row.choice = choice; ed.dirty = true;
+}
+function renderPictures() {
+  $('pics-rows').replaceChildren(...ed.rows.map(row => {
+    const line = el('div', 'prow'), what = el('div', 'what'), c = row.choice;
+    what.append(el('b', '', row.labels.join(' · ')));
+    what.append(el('div', 'hint', c ? 'Changed: ' + (c.label || c.pic || 'your picture') : "Steam's own"));
+    if (row.also.length) what.append(el('div', 'hint warn', '⚠ Also changes on: ' + row.also.join(', ')));
+    if (row.taken) what.append(el('div', 'hint warn', `Now showing the picture saved for ${row.taken}. Saving here replaces it.`));
+    const change = el('button', '', 'Change'); change.onclick = () => openPicker(row);
+    change.setAttribute('aria-label', 'Change ' + row.labels.join(' and '));
+    line.append(picBox(c ? choiceSvg(c, row) : glyphLib[row.pic], !!c), what, change);
+    if (c) { const undo = el('button', '', 'Undo'); undo.onclick = () => { setChoice(row, null); renderPictures(); }; line.append(undo); }
+    return line;
+  }));
+}
+function showPicker(on) { $('pics-main').style.display = on ? 'none' : ''; $('pics-pick').style.display = on ? '' : 'none'; }
+function openPicker(row) {
+  ed.row = row;
+  $('pick-title').textContent = 'Picture for ' + row.labels.join(' and ');
+  $('pick-find').value = ''; $('pick-text').value = ''; $('pick-file').value = ''; pickMsg('');
+  renderGrid(); showPicker(true);
+}
+function fitsRow(svg) { return bytes(svg) <= ed.row.size; }
+function choose(choice) { setChoice(ed.row, choice); renderPictures(); showPicker(false); picsMsg('Not saved yet.'); }
+function renderGrid() {
+  const q = $('pick-find').value.trim().toLowerCase();
+  const names = Object.keys(glyphLib).filter(n => n.includes(q));
+  $('pick-grid').replaceChildren(...names.map(n => {
+    const b = el('button'), i = el('img'); i.alt = ''; i.loading = 'lazy'; i.src = svgUrl(glyphLib[n]);
+    b.append(i, el('span', '', n.replaceAll('_', ' ')));
+    b.onclick = async () => {
+      const c = await steamChoice(n, ed.row);
+      if (c) choose(c); else pickMsg('✗ That picture has too much detail for the small space Steam allows this button.', 'bad');
+    };
+    return b;
+  }));
+  if (!names.length) $('pick-grid').append(el('p', 'hint', 'No picture matches.'));
+}
+function labelSvg(text, shape) {
+  const t = text.replace(/[&<>]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[ch]));
+  const size = [...text].length > 2 ? 11 : 15, y = 16 + Math.round(size * .36);
+  const back = shape === 'pill' ? '<rect x="1" y="6" width="30" height="20" rx="10" fill="#fff"/>'
+             : shape === 'circle' ? '<circle cx="16" cy="16" r="15" fill="#fff"/>' : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><g font-family="Arial,sans-serif" font-weight="bold">${back}` +
+         `<text x="16" y="${y}" font-size="${size}" text-anchor="middle" fill="${back ? '#14171c' : '#fff'}">${t}</text></g></svg>`;
+}
+// An image that is too detailed for the space Steam allows is redrawn as a one-colour outline.
+function traceImage(img, n, limit) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = n;
+  const x = cv.getContext('2d', {willReadFrequently: true});
+  const w = img.naturalWidth || n, h = img.naturalHeight || n, k = n / Math.max(w, h);
+  x.drawImage(img, (n - w * k) / 2, (n - h * k) / 2, w * k, h * k);
+  const d = x.getImageData(0, 0, n, n).data;
+  let see = 0, white = 0; const sum = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] < 128) see++;
+  const solid = see < n * n * .02;   // no transparency: take the corner's colour as the background
+  const on = [];
+  for (let i = 0; i < d.length; i += 4) {
+    const yes = d[i + 3] >= 128 && (!solid || Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 90);
+    on.push(yes);
+    if (yes) { for (let j = 0; j < 3; j++) sum[j] += d[i + j]; if (Math.min(d[i], d[i + 1], d[i + 2]) > 230) white++; }
+  }
+  const count = on.filter(Boolean).length;
+  if (!count) return null;
+  const at = (px, py) => px >= 0 && py >= 0 && px < n && py < n && on[py * n + px];
+  const edges = new Map(), add = (a, b, c, e) => { const s = a + ',' + b; if (!edges.has(s)) edges.set(s, []); edges.get(s).push([c, e]); };
+  for (let py = 0; py < n; py++) for (let px = 0; px < n; px++) if (at(px, py)) {
+    if (!at(px, py - 1)) add(px, py, px + 1, py);
+    if (!at(px + 1, py)) add(px + 1, py, px + 1, py + 1);
+    if (!at(px, py + 1)) add(px + 1, py + 1, px, py + 1);
+    if (!at(px - 1, py)) add(px, py + 1, px, py);
+  }
+  let path = '';
+  for (const start of edges.keys()) {
+    while (edges.get(start).length) {
+      const first = start.split(',').map(Number);
+      let p = first; const loop = [p];
+      do { p = edges.get(p[0] + ',' + p[1]).pop(); loop.push(p); } while (p[0] !== first[0] || p[1] !== first[1]);
+      path += `M${first[0]} ${first[1]}`;
+      for (let i = 1; i < loop.length - 1; i++) {
+        const a = loop[i - 1], b = loop[i], c = loop[i + 1];
+        if (a[0] === b[0] && b[0] === c[0] || a[1] === b[1] && b[1] === c[1]) continue;   // straight on
+        path += b[1] === a[1] ? 'H' + b[0] : 'V' + b[1];
+      }
+      path += 'Z';
+    }
+  }
+  let col = '#' + sum.map(v => Math.round(v / count).toString(16).padStart(2, '0')).join('');
+  if (white > count / 2 || sum.reduce((a, v) => a + v / count, 0) < 240) col = '#fff';   // dark artwork would vanish on Steam's dark screens
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}"><path fill="${col}" d="${path}"/></svg>`;
+  return new TextEncoder().encode(svg).length <= limit ? svg : null;
+}
+function loadImage(src) {
+  return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("That file couldn't be read as a picture.")); i.src = src; });
+}
+async function useFile(file) {
+  const label = file.name.slice(0, 40), isSvg = /\.svg$/i.test(file.name) || file.type === 'image/svg+xml';
+  if (file.size > 2_000_000) throw new Error('That file is larger than 2 MB.');
+  let src;
+  if (isSvg) {
+    const text = (await file.text()).replace(/<\?xml[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/gi, '').replace(/>\s+</g, '><').trim();
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
+    if (doc.nodeName !== 'svg') throw new Error("That isn't a valid SVG picture.");
+    if (fitsRow(text) && !/<style|<script|<use|url\(/i.test(text)) return choose({svg: text, label});
+    const box = (doc.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    doc.setAttribute('width', box[2] || 256); doc.setAttribute('height', box[3] || 256);
+    src = svgUrl(new XMLSerializer().serializeToString(doc));
+  } else src = URL.createObjectURL(file);
+  const img = await loadImage(src);
+  for (const n of [64, 48, 40, 32, 24, 20, 16]) {
+    const svg = traceImage(img, n, ed.row.size);
+    if (svg) return choose({svg, label});
+  }
+  throw new Error('That picture has too much detail for the small space Steam allows here. Try a simpler shape.');
+}
+$('pick-find').oninput = renderGrid;
+$('pick-back').onclick = () => showPicker(false);
+$('pick-label').onclick = () => {
+  const text = $('pick-text').value.trim();
+  if (!text) return pickMsg('✗ Type one to four characters first.', 'bad');
+  const svg = labelSvg(text, $('pick-shape').value);
+  if (!fitsRow(svg)) return pickMsg("✗ This button's space is too small for a label. Pick one of Steam's pictures.", 'bad');
+  choose({svg, label: 'label ' + text});
+};
+$('pick-file').onchange = async () => {
+  const f = $('pick-file').files[0]; if (!f) return;
+  try { await useFile(f); } catch (e) { pickMsg('✗ ' + e.message, 'bad'); }
+  $('pick-file').value = '';
+};
+$('pics-from').onchange = async () => {
+  const [kind, ...rest] = $('pics-from').value.split(':'), which = rest.join(':');
+  $('pics-from').value = '';
+  if (!kind) return;
+  let n = 0, big = 0;
+  for (const row of ed.rows) {
+    let choice = null, name = null;
+    if (kind === 'set') {
+      const c = row.ids.map(id => ed.sets[Number(which)].pics[id]).find(Boolean);
+      if (c && c.pic) name = c.pic; else choice = c || null;
+      if (c && !c.pic && bytes(c.svg) > row.size) { big++; continue; }
+    } else {
+      name = row.ids.map(id => ed.looks[which][id]).find(Boolean);
+      if (!name) continue;
+      if (name === row.pic) name = null;
+    }
+    if (name) { choice = await steamChoice(name, row); if (!choice) { big++; continue; } }
+    setChoice(row, choice); if (choice) n++;
+  }
+  renderPictures();
+  picsMsg(`${n} picture(s) filled in, not saved yet.` + (big ? ` ${big} had too much detail for their button and were skipped.` : ''));
+};
+$('pics-on').onchange = () => { ed.dirty = true; picsMsg('Not saved yet.'); };
+$('pics-reset').onclick = () => { ed.pics = {}; for (const r of ed.rows) r.choice = null; ed.dirty = true; renderPictures(); picsMsg('Press Save to put Steam\'s own pictures back.'); };
+$('pics-save').onclick = e => msgBusy(e.target, picsMsg, async () => {
+  const r = await api('/api/glyphs', {key: ed.key, on: $('pics-on').checked, pics: ed.pics});
+  const keep = {key: ed.key};
+  Object.assign(ed, r, keep, {dirty: false}); $('pics-on').checked = r.on; renderPictures();
+  if (r.problems.length) picsMsg('✗ ' + r.problems.join(' '), 'bad');
+  else picsMsg(r.restart ? 'Saved. Now restart Steam (or the PC) to see the change.' : '✓ Saved.', r.restart ? 'act' : 'ok');
+});
+function closePictures() { if (!ed.dirty || confirm('Close without saving your changes?')) $('pics').close(); }
+$('pics-close').onclick = closePictures;
+$('pics').addEventListener('cancel', e => { e.preventDefault(); $('pics-pick').style.display === 'none' ? closePictures() : showPicker(false); });
+
+// ---- custom controller: what each button is
+const TARGETS = [['a', 'A (bottom)'], ['b', 'B (right)'], ['x', 'X (left)'], ['y', 'Y (top)'], ['lb', 'Left bumper'], ['rb', 'Right bumper'],
+  ['l2', 'Left trigger'], ['r2', 'Right trigger'], ['back', 'View / Select'], ['start', 'Menu / Start'], ['guide', 'Home'], ['misc', 'Share'],
+  ['l4', 'L4 (back)'], ['r4', 'R4 (back)'], ['l5', 'L5 (back)'], ['r5', 'R5 (back)'], ['l3', 'Left stick click'], ['r3', 'Right stick click'],
+  ['up', 'D-pad up'], ['down', 'D-pad down'], ['left', 'D-pad left'], ['right', 'D-pad right'],
+  ['key-screenshot', 'Screenshot (types F12)'], ['key-overlay', 'Steam overlay (types Shift+Tab)'], ['key-esc', 'Esc key'],
+  ['key-f13', 'F13 key'], ['mute', 'Mute (Generic controller can’t pass it)'], ['', 'Nothing']];
+const KEYS = {29: 'Ctrl', 42: 'Shift', 56: 'Alt', 125: 'Win', 1: 'Esc', 14: 'Backspace', 15: 'Tab', 28: 'Enter', 57: 'Space', 11: '0'};
+[...'123456789'].forEach((c, i) => KEYS[2 + i] = c);
+[['QWERTYUIOP', 16], ['ASDFGHJKL', 30], ['ZXCVBNM', 44]].forEach(([row, at]) => [...row].forEach((c, i) => KEYS[at + i] = c));
+[59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88].forEach((k, i) => KEYS[k] = 'F' + (i + 1));
+for (let i = 0; i < 12; i++) KEYS[183 + i] = 'F' + (13 + i);
+let custom = null, customTimer = 0;
+const customMsg = (text, kind) => { const m = $('custom-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+const sends = (id, name) => {
+  const known = (TARGETS.find(t => t[0] === name) || [])[1];
+  if (id.startsWith('kb-')) return 'Keys ' + id.slice(3).split('.').map(k => KEYS[k] || '#' + k).join('+');
+  return name ? 'Sends ' + known : 'Extra button ' + id.slice(1);
+};
+function customRow(id, name) {
+  let row = custom.rows[id];
+  if (row) return row;
+  row = custom.rows[id] = el('div', 'as'); row.dataset.name = name;
+  const sel = el('select'); sel.id = 'in-' + id; const lab = el('label', '', sends(id, name)); lab.htmlFor = sel.id;
+  sel.append(...TARGETS.map(t => opt(t[0], t[1]))); sel.value = id in custom.assign ? custom.assign[id] : name;
+  sel.onchange = () => { custom.assign[id] = sel.value; if (sel.value === name) delete custom.assign[id]; customMsg('Not saved yet.'); };
+  row.append(lab, sel); $('custom-rows').append(row);
+  return row;
+}
+function customUpdate(s) {
+  for (const [id, name] of Object.entries(s.active)) customRow(id, name);
+  for (const [id, row] of Object.entries(custom.rows)) row.querySelector('label').style.color = id in s.active ? 'var(--ok)' : '';
+}
+async function openCustom(key) {
+  const s = await api('/api/custom?entity=' + encodeURIComponent(key));
+  custom = {key, assign: {...s.assign}, rows: {}};
+  $('custom-title').textContent = 'Set up buttons: ' + s.name; $('custom-rows').replaceChildren();
+  for (const id of Object.keys(s.assign)) customRow(id, s.active[id] || (id.startsWith('hat-') ? id.slice(4) : ''));
+  customMsg(s.outdated ? '⚠ Press “Update helper” first.' : !s.running ? '⚠ The helper service is not running.' : 'Waiting for a button…');
+  customUpdate(s); $('custom').showModal();
+  clearInterval(customTimer);
+  customTimer = setInterval(async () => {
+    if (!$('custom').open) return clearInterval(customTimer);
+    try { customUpdate(await api('/api/custom?entity=' + encodeURIComponent(key))); } catch (e) { }
+  }, 200);
+}
+$('custom-close').onclick = () => $('custom').close();
+$('custom-save').onclick = e => msgBusy(e.target, customMsg, async () => {
+  customMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+  await api('/api/custom', {key: custom.key, assign: custom.assign});
+  customMsg('Saved. Now switch the controller off and on again.', 'act'); await loadControllers();
+});
+
+// ---- check-up, vibration strength and light colour
+const CHECKS = [['a', 'A (bottom)'], ['b', 'B (right)'], ['x', 'X (left)'], ['y', 'Y (top)'], ['up', 'D-pad up'], ['down', 'D-pad down'],
+  ['left', 'D-pad left'], ['right', 'D-pad right'], ['lb', 'Left bumper'], ['rb', 'Right bumper'], ['l2', 'Left trigger'], ['r2', 'Right trigger'],
+  ['ls', 'Left stick'], ['rs', 'Right stick'], ['l3', 'Left stick click'], ['r3', 'Right stick click'], ['back', 'View / Select'],
+  ['start', 'Menu / Start'], ['guide', 'Home'], ['misc', 'Share (extra 5)'], ['mute', 'Extra button 6'], ['l4', 'L4 (back)'], ['r4', 'R4 (back)'],
+  ['l5', 'L5 (back)'], ['r5', 'R5 (back)'], ['pad', 'Touchpad click'], ['motion', 'Motion (gyro)'], ['rumble', 'Vibration']];
+let check = null, checkTimer = 0;
+const checkMsg = (text, kind) => { const m = $('check-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+function checkPasses(name) {
+  const c = check.state.carries;
+  if (!c || ['ls', 'rs'].includes(name)) return true;
+  if (name === 'motion') return c.gyro;
+  if (name === 'rumble') return c.rumble;
+  return c.buttons.includes(name);
+}
+function renderCheck() {
+  const s = check.state, model = s.model || 'the controller itself';
+  const grid = $('check-grid');
+  const list = CHECKS.filter(([n]) => n !== 'pad' || check.seen.has('pad') || (s.carries && s.carries.touchpad));
+  // updated in place: replacing the buttons several times a second would swallow taps
+  if (grid.dataset.list !== list.map(x => x[0]).join()) {
+    grid.dataset.list = list.map(x => x[0]).join();
+    grid.replaceChildren(...list.map(([name]) => { const b = el('button'); b.type = 'button'; b.onclick = () => skip(name); return b; }));
+  }
+  list.forEach(([name, label], i) => {
+    const seen = check.seen.has(name), ok = checkPasses(name), gone = !seen && check.absent.has(name), box = grid.children[i];
+    let note = !seen ? (ok ? 'not seen yet' : 'this model can’t pass it') : ok ? 'reaches Steam' : 'received, but ' + model + ' can’t pass it';
+    if (name === 'rumble') note = seen ? 'you felt it' : check.felt === false ? 'you felt nothing' : 'press Test vibration';
+    if (gone) note = 'skipped: not on this controller';
+    const text = (seen ? (ok ? '✓ ' : '✗ ') : '') + label;
+    if (box.dataset.shows === text + note) return;
+    box.dataset.shows = text + note; box.className = gone ? 'skip' : !seen ? '' : ok ? 'ok' : 'warn';
+    box.setAttribute('aria-pressed', gone); box.replaceChildren(document.createTextNode(text), el('small', '', note));
+  });
+  const tips = [], lost = [...check.seen].filter(n => n !== 'rumble' && !checkPasses(n));
+  const out = [];  // things to do away from this page
+  if (s.note) out.push(s.note + ' The mode is changed on the controller itself.');
+  if (s.carries && !s.carries.gyro && check.seen.has('motion')) tips.push(model + ' has no gyro. Choose DualSense, Switch Pro, Steam Deck or Generic controller to pass it on.');
+  if (check.hasMotion === false) out.push('No motion sensor is visible in this mode. If the controller has a gyro, try its Switch or PlayStation mode and add it again.');
+  if (lost.some(n => n !== 'motion')) tips.push('For buttons this model can’t pass, choose DualSense Edge, Steam Deck or Generic controller under “Show in Steam as”. With Generic controller you can also give them another job.');
+  if (check.unknown.size) tips.push(`${check.unknown.size} button(s) arrived that have no job yet. Choose “Generic controller” under “Show in Steam as” and use “Set up buttons…”.`);
+  if (s.vid === 0x3537) out.push('GameSir’s extra buttons only arrive as key presses: in GameSir Connect, set them to Ctrl+Alt+1 up to Ctrl+Alt+6.');
+  if (check.felt === false) out.push('No vibration: raise the strength, or try the controller’s other mode (X-input usually has it) and add it again.');
+  if (check.seen.size > 6) tips.push('A button on your controller that never turns green isn’t being sent in this mode, so no app setting can bring it back.');
+  $('check-tips').replaceChildren(...tips.map(t => el('p', 'hint', t)), ...out.map(t => el('div', 'outside', t)));
+}
+function skip(name) {
+  if (check.seen.has(name)) return;   // it has been received, so the controller has it
+  check.absent.has(name) ? check.absent.delete(name) : check.absent.add(name);
+  renderCheck(); tune({absent: [...check.absent]});
+}
+function checkUpdate(seen) {
+  if (!seen.active) return;
+  check.got = true;
+  for (const n of [...seen.sent, ...Object.values(seen.active)]) if (n) check.seen.add(n);
+  for (const [id, n] of Object.entries(seen.active)) if (!n) check.unknown.add(id);
+  for (const [n, v] of [['l2', seen.lt], ['r2', seen.rt], ['ls', seen.ls], ['rs', seen.rs]]) if (v > 0.6) check.seen.add(n);
+  if (seen.motion && seen.turn > 40) check.seen.add('motion');
+  check.hasMotion = seen.motion;
+}
+function checkReset() { Object.assign(check, {seen: new Set(), unknown: new Set(), felt: null, got: false, hasMotion: null}); renderCheck(); }
+async function openCheck(key) {
+  const s = await api('/api/tune?entity=' + encodeURIComponent(key));
+  check = {key, state: s, absent: new Set(s.absent)};
+  $('check-grid').dataset.list = '';
+  $('check-title').textContent = 'Check-up: ' + s.name;
+  $('check-sub').textContent = `Steam sees: ${s.model || 'the controller itself'}. ` +
+    (s.battery == null ? 'Battery level: not reported.' : `Battery ${s.battery}%${s.charging ? ', charging' : ''}.`) +
+    (s.carries && !s.carries.battery && s.battery != null ? ' This model can’t pass it to Steam.' : '') +
+    (s.identity ? '' : ' Vibration strength here applies to this test only; set “Show in Steam as” to change it in games.');
+  $('check-rumble').value = s.rumble; $('check-rumble-value').textContent = s.rumble + '%';
+  $('check-color').value = s.color || '#2060ff';
+  $('check-light').style.display = s.carries && (s.carries.color || s.carries.player) ? '' : 'none';
+  const stale = s.identity && (s.outdated || !s.live);
+  checkMsg(stale ? '⚠ Press “Update helper” first.' : s.identity && !s.running ? '⚠ The helper service is not running.' : 'Waiting for a button…');
+  checkReset(); $('check').showModal();
+  clearTimeout(checkTimer);
+  const started = Date.now(), poll = async () => {
+    if (!$('check').open || check.key !== key) return;
+    try {
+      checkUpdate((await api('/api/checkup?entity=' + encodeURIComponent(key))).seen);
+      if (check.got) checkMsg('Receiving from the controller.', 'ok');
+      else if (!stale && Date.now() - started > 6000) checkMsg('Nothing received yet. Is the controller switched on?');
+      renderCheck();
+    } catch (e) { checkMsg('✗ ' + e.message, 'bad'); }
+    checkTimer = setTimeout(poll, 150);
+  };
+  poll();
+}
+const tune = body => api('/api/tune', {key: check.key, ...body}).catch(e => checkMsg('✗ ' + e.message, 'bad'));
+$('check-rumble').oninput = e => { $('check-rumble-value').textContent = e.target.value + '%'; };
+$('check-rumble').onchange = e => tune({rumble: Number(e.target.value)});
+$('check-color').onchange = e => tune({color: e.target.value});
+$('check-nocolor').onclick = () => tune({color: ''});
+$('check-buzz').onclick = () => tune({test: true});
+$('check-felt').onclick = () => { check.felt = true; check.seen.add('rumble'); renderCheck(); };
+$('check-notfelt').onclick = () => { check.felt = false; check.seen.delete('rumble'); renderCheck(); };
+$('check-again').onclick = checkReset;
+$('check-close').onclick = () => $('check').close();
+
+// ---- health check
+function renderHealth(h) {
+  $('health-rows').replaceChildren(...h.items.map(i => {
+    const row = el('div', 'res ' + (i.ok ? 'ok' : 'bad'));
+    row.append(el('b', '', (i.ok ? '✓ ' : '✗ ') + i.title), document.createTextNode(i.detail ? ': ' + i.detail : ''));
+    return row;
+  }));
+  $('health-fix').style.display = h.items.some(i => i.fix) ? '' : 'none';
+  const good = h.items.every(i => i.ok);
+  $('health-msg').textContent = h.updated ? (good ? 'SteamOS was updated, and everything is still in place.' : '⚠ SteamOS was updated and undid something. Press Repair.') : '';
+  $('health-msg').className = 'msg ' + (good ? 'ok' : 'bad');
+}
+const healthMsg = (text, kind) => { const m = $('health-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+$('health-run').onclick = e => msgBusy(e.target, healthMsg, async () => renderHealth(await api('/api/health')));
+$('health-fix').onclick = e => msgBusy(e.target, healthMsg, async () => {
+  healthMsg('If a password prompt appears on the PC’s desktop, type your password there.', 'act');
+  renderHealth(await api('/api/health/repair', {})); await loadControllers(); loadChecks();
+});
+
+// ---- name and test-screen drawing
+let look = null;
+const lookMsg = (text, kind) => { const m = $('look-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
+function renderDrawings() {
+  $('look-delete').hidden = !look.drawing.startsWith('my:');
+  const choice = d => {
+    const b = el('button', d.key === look.drawing ? 'primary' : ''); b.setAttribute('aria-pressed', d.key === look.drawing);
+    if (d.image) { const i = el('img'); i.alt = ''; i.src = d.image; i.style.cssText = 'width:80px;height:56px;object-fit:contain'; b.append(i); }
+    b.append(el('span', '', d.label));
+    b.onclick = () => { look.drawing = d.key; renderDrawings(); lookMsg('Not saved yet.'); };
+    return b;
+  };
+  const head = text => { const h = el('p', 'hint', text); h.style.cssText = 'grid-column:1/-1;margin:6px 0 0'; return h; };
+  const ours = look.drawings.filter(d => !d.stock), steams = look.drawings.filter(d => d.stock);
+  $('look-grid').replaceChildren(choice({key: '', label: "Steam's choice", image: ''}), ...ours.map(choice),
+    ...(steams.length ? [head("Steam's own drawings" + (steams.every(d => !d.image)
+      ? '. Their pictures show here after one drawing has been saved and Steam restarted.' : '')), ...steams.map(choice)] : []));
+}
+async function openLook(key) {
+  look = await api('/api/look?entity=' + encodeURIComponent(key));
+  $('look-name').value = look.steam_name || look.name;
+  $('look-hint').textContent = !look.known
+    ? "Steam hasn't saved settings for this controller yet. Switch it on once with Steam running, then come back."
+    : (look.current ? `Steam calls it “${look.current}” now. ` : '') +
+      (look.shared.length ? 'Steam can\'t tell it apart from another controller in your list, so both get the same name.' : '');
+  lookMsg(''); renderDrawings(); $('look').showModal();
+}
+$('look-file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  msgBusy($('look-save'), lookMsg, async () => {
+    const r = await api('/api/drawing', {key: look.key, name: f.name.replace(/\.svg$/i, ''), svg: await f.text()});
+    e.target.value = ''; look = {...r, drawing: r.added}; renderDrawings(); lookMsg('Added. Press Save to use it.');
+  });
+};
+$('look-delete').onclick = e => msgBusy(e.target, lookMsg, async () => {
+  look = await api('/api/drawing', {key: look.key, delete: look.drawing}); look.drawing = ''; renderDrawings(); lookMsg('Deleted.', 'ok');
+});
+$('look-close').onclick = () => $('look').close();
+$('look-save').onclick = e => msgBusy(e.target, lookMsg, async () => {
+  const r = await api('/api/look', {key: look.key, name: $('look-name').value, drawing: look.drawing});
+  look = r; renderDrawings();
+  const cfg = (await api('/api/state')).config.controller;
+  controllers = cfg.devices; usbControllers = cfg.usb_devices || []; await loadControllers();
+  if (r.problems.length) lookMsg('✗ ' + r.problems.join(' '), 'bad');
+  else lookMsg(r.needs_restart ? 'Saved. Now restart the Steam box once to switch drawings on.' : 'Saved. A new name shows after you restart Steam.', 'act');
+});
+
 // ---- layout (wide screens show one page at a time; the CSS ignores this on phones)
 const pages = [...document.querySelectorAll('#nav button')].map(b => b.dataset.go);
 function showPage() {
@@ -581,7 +1470,9 @@ window.addEventListener('hashchange', showPage);
 function isWide() { return matchMedia('(min-width:700px) and (min-height:500px)').matches; }
 function applySize() {
   const w = window.innerWidth, auto = w >= 2500 ? 1.6 : w >= 1800 ? 1.15 : 1;
-  document.body.style.zoom = isWide() ? Number(localStorage.getItem('size')) || auto : 1;
+  const zoom = isWide() ? Number(localStorage.getItem('size')) || auto : 1;
+  document.body.style.zoom = zoom;
+  document.documentElement.style.setProperty('--zoom', zoom);
 }
 $('size').value = localStorage.getItem('size') || '';
 $('size').onchange = () => { localStorage.setItem('size', $('size').value); applySize(); };
@@ -633,7 +1524,10 @@ function renderWol() {
 async function refreshStatus(st) {
   st = st || await api('/api/status');
   pill($('st-watch'), st.watcher, st.watcher === 'Watching' ? 'ok' : 'warn');
-  connected = st.connected || {}; events = st.events || {}; watcherOk = st.watcher === 'Watching'; renderControllers();
+  const before = connected; connected = st.connected || {}; events = st.events || {}; watcherOk = st.watcher === 'Watching';
+  const switchedOn = allControllers().some(c => connected[c.key] && !before[c.key]);
+  updateControllers();
+  if (infoLoaded && switchedOn) loadControllersIfIdle();   // its protocol may be new or changed
   pill($('st-last'), st.last_trigger ? `Last TV wake: ${st.last_trigger} (${st.last_result})` : 'Last TV wake: never',
        st.last_result === 'ok' ? 'ok' : st.last_result ? 'bad' : '');
   const r = st.last_resume;
@@ -644,13 +1538,19 @@ async function refreshStatus(st) {
   if (atEnd) lg.scrollTop = lg.scrollHeight;
 }
 
+function loadControllersIfIdle() {   // don't throw away a model that is being chosen
+  if ([...$('ctrl-list').querySelectorAll('.as button')].some(b => !b.disabled) || $('ctrl-list').contains(document.activeElement)) return;
+  loadControllers().catch(() => {});
+}
+
 async function init() {
   const s = await api('/api/state');
   if (s.version !== UI_VERSION) $('banner').style.display = '';
   const c = s.config;
   timingSpec = s.timing_spec || [];
   buildTiming(c);
-  controllers = c.controller.devices;
+  controllers = c.controller.devices; usbControllers = c.controller.usb_devices || [];
+  $('usb_resleep').checked = !!c.controller.usb_resleep;
   for (const [id, [sec, key]] of Object.entries(FIELDS)) if (id !== 'ha_token') $(id).value = c[sec][key];
   showPaired(c.samsung.paired);
   showWeb(s);
@@ -663,7 +1563,10 @@ async function init() {
   $('ha_token').placeholder = c.home_assistant.token_set ? '•••••••• (saved, leave blank to keep)' : '';
   refreshStatus(s.status);
   loadChecks().catch(e => toast(e.message, 'bad'));
+  api('/api/health').then(renderHealth).catch(() => {});
   loadAdapters().then(loadDevices).catch(() => {});
+  renderControllers();
+  loadControllers().catch(e => listMsg('✗ ' + e.message, 'bad'));
   api('/api/wol').then(w => { wolIfs = w.interfaces; renderWol(); }).catch(() => renderWol());
   showMethod();
   if (c.home_assistant.token_set && c.tv.method === 'ha') {
@@ -680,24 +1583,31 @@ $('dev-add').onclick = e => ctrlBusy(e.target, async () => {
   needAdapter();
   const o = $('dev').selectedOptions[0];
   if (!o || !o.value) throw new Error('First choose your controller in the list. If it is not there, click Scan for controllers.');
-  if (!o.dataset.paired) { ctrlMsg('Pairing… keep the controller in pairing mode'); await api('/api/bt/pair', {mac: o.value}); }
+  if (!o.dataset.paired) { ctrlMsg('Pairing… keep the controller in pairing mode.', 'act'); await api('/api/bt/pair', {mac: o.value}); }
   await addController(o.value, o.dataset.name); await loadDevices();
-  ctrlMsg(`✓ Added ${o.dataset.name || o.value}. It now appears in the list above and is being monitored.`, 'ok');
 });
 $('dev-scan').onclick = e => ctrlBusy(e.target, async () => {
   needAdapter();
   const b = e.target, keep = $('dev').value; let n = 8;
   b.textContent = `Scanning… ${n}s`;
   const t = setInterval(() => { n = Math.max(0, n - 1); b.textContent = n ? `Scanning… ${n}s` : 'Finishing…'; }, 1000);
-  ctrlMsg('Scanning for nearby Bluetooth devices. Keep the controller in pairing mode…');
+  ctrlMsg('Scanning… hold the controller’s pairing button so it stays in pairing mode.', 'act');
   try { allDevices = (await api('/api/bt/scan', {})).devices; renderDeviceList(keep); renderControllers(); }
   finally { clearInterval(t); b.textContent = 'Scan for controllers'; }
   const found = $('dev').options.length - 1;
   ctrlMsg(found ? `✓ Scan finished: ${found} device(s) found. Choose your controller, then click Pair & add.`
                 : '✗ Nothing found. Put the controller in pairing mode (see its manual), then scan again.', found ? 'ok' : 'bad');
 });
+$('usb-refresh').onclick = e => usbBusy(e.target, loadControllers);
+$('usb-add').onclick = e => usbBusy(e.target, async () => {
+  const o = $('usb-dev').selectedOptions[0];
+  if (!o || !o.value) throw new Error('Switch the controller on, click Look again, then choose it in the list.');
+  const old = usbControllers; usbControllers = [...old, {id: o.value, name: o.dataset.name}];
+  try { await save(true); } catch (err) { usbControllers = old; throw err; }
+  const key = o.value; await loadControllers(); loadChecks(); added(key);
+});
 $('mac-add').onclick = e => ctrlBusy(e.target, async () => {
-  await addController($('mac').value, ''); $('mac').value = ''; ctrlMsg('✓ Added. It now appears in the list above and is being monitored.', 'ok');
+  await addController($('mac').value, ''); $('mac').value = '';
 });
 $('restart').onclick = e => busy(e.target, async () => {
   try { await api('/api/restart', {}); } catch (err) {
@@ -748,7 +1658,7 @@ $('wol-copy').onclick = () => navigator.clipboard.writeText($('wol-yaml').textCo
 function unMsg(text, kind) { const m = $('un-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
 $('un-go').onclick = async e => {
   const btn = e.target;
-  if (!confirm('Uninstall Controller Wake?\n\nThe background service stops, so your controller will no longer turn on the TV. This page stops working too.')) {
+  if (!confirm('Uninstall Controller Bridge for SteamOS?\n\nThe background service stops, so your controller will no longer turn on the TV. This page stops working too.')) {
     unMsg('Cancelled. Nothing was changed.'); return;
   }
   btn.disabled = true;
@@ -768,7 +1678,7 @@ function showUninstalled(r) {
   document.querySelector('.bar').remove();
   $('nav').remove(); $('app').style.display = 'block';
   const main = document.querySelector('main');
-  main.replaceChildren(el('h1', '', 'Controller Wake has been uninstalled'),
+  main.replaceChildren(el('h1', '', 'Controller Bridge for SteamOS has been uninstalled'),
     el('p', 'sub', 'You can close this tab. Here is what happened:'));
   const card = el('section', 'card');
   for (const x of r.report) {
@@ -782,7 +1692,8 @@ function showUninstalled(r) {
 }
 
 init().catch(e => toast(e.message, 'bad'));
-const timers = [setInterval(() => refreshStatus().catch(() => {}), 3000), setInterval(() => loadChecks().catch(() => {}), 30000)];
+const timers = [setInterval(() => refreshStatus().catch(() => {}), 3000), setInterval(() => loadChecks().catch(() => {}), 30000),
+  setInterval(loadControllersIfIdle, 60000)];   // battery levels
 </script>
 </body>
 </html>

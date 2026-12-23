@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Controller Wake: turn on the TV (and pick its HDMI input) when a Bluetooth
+"""Controller Bridge for SteamOS: turn on the TV (and pick its HDMI input) when a Bluetooth or USB-dongle
 controller connects, either by talking to a Samsung TV directly or via Home Assistant. Configured entirely from a local web GUI.
 
 Standard library only. Linux/BlueZ (SteamOS) for the Bluetooth watching; the GUI
@@ -35,16 +35,21 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import steam_glyphs
+import steam_looks
+from controller_spoof import (GUIDE, IDENTITIES, LIVE, MAPPING_RE, PHYS_PREFIX, RENAMED, Source, battery_of, carries,
+                              check_custom, check_live, custom_pid, find_controllers, pack_custom, read_live, scaled)
+
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get(
     "CONTROLLER_WAKE_CONFIG", Path.home() / ".config/controller-wake/config.json"))
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "20"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "59"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
-    "controller": {"devices": [], "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5},
+    "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5},
     "home_assistant": {"url": "", "token": ""},
     "tv": {"method": "ha", "power_entity": "", "source_entity": "", "source": "", "source_delay": 10, "sleep_off": 1},
     "samsung": {"ip": "", "port": 1516, "token": "", "fingerprint": ""},  # direct control ("IP Remote" on the TV)
@@ -125,6 +130,8 @@ def load_config():
             if old.get("mac") and not old.get("devices"):  # config from the single-controller version
                 old["devices"] = [{"mac": old["mac"], "name": old.get("name", "")}]
             _merge(cfg, raw)
+            modes = old.get("modes")  # its keys are controllers, which _merge doesn't know
+            cfg["controller"]["modes"] = {str(k): str(v) for k, v in modes.items()} if isinstance(modes, dict) else {}
         except FileNotFoundError:
             pass
         except json.JSONDecodeError as e:
@@ -143,6 +150,7 @@ def save_config(cfg):
 
 
 MAC_RE = re.compile(r"([0-9A-F]{2}:){5}[0-9A-F]{2}")
+USB_ID_RE = re.compile(r"[0-9a-f]{4}:[0-9a-f]{4}")
 
 
 def clean_devices(items):
@@ -157,6 +165,25 @@ def clean_devices(items):
             seen.add(mac)
             out.append({"mac": mac, "name": str(d.get("name", "")).strip()[:60]})
     return out
+
+
+def clean_usb_devices(items):
+    if not isinstance(items, list):
+        raise AppError("USB controller list is invalid")
+    out = {}
+    for d in items:
+        usb_id = str(d.get("id", "")).strip().lower() if isinstance(d, dict) else ""
+        if not USB_ID_RE.fullmatch(usb_id):
+            raise AppError(f"'{usb_id}' isn't a valid USB ID (expected something like 2dc8:3106)")
+        out.setdefault(usb_id, {"id": usb_id, "name": str(d.get("name", "")).strip()[:60]})
+    return list(out.values())
+
+
+def controller_names(cfg):
+    """Every controller being watched: Bluetooth address or USB ID -> name."""
+    c = cfg["controller"]
+    return {**{d["mac"]: d["name"] or d["mac"] for d in c["devices"]},
+            **{d["id"]: d["name"] or d["id"] for d in c["usb_devices"]}}
 
 
 def clean_tv_ip(value):
@@ -184,6 +211,8 @@ def _update_config(patch):
         for key, val in values.items():
             if key not in cfg[section]:
                 continue
+            if key == "modes":
+                continue  # managed through learn_modes()
             if section == "setup":
                 continue  # managed through set_done()
             if section == "web":
@@ -192,6 +221,9 @@ def _update_config(patch):
                 continue  # set only by pairing with the TV
             if key == "devices":
                 cfg[section][key] = clean_devices(val)
+                continue
+            if key == "usb_devices":
+                cfg[section][key] = clean_usb_devices(val)
                 continue
             if isinstance(DEFAULTS[section][key], int):
                 try:
@@ -608,6 +640,7 @@ def bt_state():
                     "name": str(_jv(d.get("Alias") or d.get("Name") or "")),
                     "paired": bool(_jv(d.get("Paired", False))), "connected": bool(_jv(d.get("Connected", False))),
                     "trusted": bool(_jv(d.get("Trusted", False))),
+                    "modalias": str(_jv(d.get("Modalias") or "")),
                     "wake_allowed": _jv(d["WakeAllowed"]) if "WakeAllowed" in d else None})
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
@@ -662,12 +695,12 @@ def resolve_adapter(cfg):
         for a in ads:
             if a["address"] == chosen:
                 return a
-        raise AppError("The Bluetooth adapter you chose isn't plugged in any more. Choose one under 1. Controllers.")
+        raise AppError("The Bluetooth adapter you chose isn't plugged in any more. Choose one under Add controller, then Bluetooth controller.")
     if len(ads) == 1:
         return ads[0]
     if not ads:
         raise AppError("No Bluetooth adapter found. Plug in the USB Bluetooth adapter that came with the controller.")
-    raise AppError("This PC has more than one Bluetooth adapter. Choose which one to use under 1. Controllers "
+    raise AppError("This PC has more than one Bluetooth adapter. Choose which one to use under Add controller, then Bluetooth controller "
                    "(the USB adapter that came with the controller is usually the best choice).")
 
 
@@ -710,8 +743,11 @@ def is_connected(mac):
 
 
 def _wake_nodes(hci):
-    """(name, state) for every device from the Bluetooth adapter up to the root that has a wake switch."""
-    dev = _hci_device_path(hci)
+    return _wake_chain(_hci_device_path(hci))
+
+
+def _wake_chain(dev):
+    """(name, state) for every device from this one up to the root that has a wake switch."""
     nodes = []
     while dev is not None and dev != dev.parent and str(dev) != "/sys":
         f = dev / "power/wakeup"
@@ -756,8 +792,516 @@ def wake_status(cfg):
     return {"supported": True, "enabled": not off, "command": cmd, "detail": f"{head} {' '.join(notes)}".strip()}
 
 
+# ------------------------------------------------------------- usb controllers
+SYS_INPUT = Path("/sys/class/input")
+SYS_USB = Path("/sys/bus/usb/devices")
+USB_RULES_PATH = Path("/etc/udev/rules.d/90-usb-controller-wake.rules")
+SPOOF_CONFIG = Path("/etc/controller-wake/spoof.json")
+SPOOF_UNIT = "controller-wake-spoof.service"
+
+
+def _sysfs(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def protocol(vid, pid, driver=None):
+    """The language a controller speaks: what its own mode switch, or its maker, chose. driver: None if it isn't connected."""
+    if (vid, pid) in ((0x0F0D, 0x0196), (0x0F0D, 0x01AB)):
+        return "HORIPAD Steam"
+    if vid == 0x28DE:
+        return "Steam"
+    if vid == 0x054C or driver == "playstation":
+        return "PlayStation"
+    if vid == 0x057E or driver == "nintendo":
+        return "Nintendo Switch"
+    if vid == 0x045E or driver in ("xpad", "xpadneo"):
+        return "X-input"
+    if vid == 0x2DC8:  # 8BitDo's X-input modes all have IDs like 3106
+        return "X-input" if pid >> 8 == 0x31 and driver is None else "D-input"
+    return "D-input" if driver else ""
+
+
+def gamepads():
+    """Every real gamepad that is connected now, by Bluetooth, dongle or cable."""
+    return [{"key": f.uniq.upper() if f.bluetooth else f.usb_id, "bluetooth": f.bluetooth, "port": f.port, "js": f.js,
+             "name": f.name or "Controller", "vid": f.vid, "pid": f.pid, "mode": protocol(f.vid, f.pid, f.driver or "hid"),
+             "rumble": f.rumbles or f.vid == 0x2DC8,  # 8BitDo's can work without the kernel knowing (see MODE_NOTES)
+             **dict(zip(("battery", "charging"), battery_of(f.supply)))}
+            for f in find_controllers(SYS_INPUT)]
+
+
+MODE_NOTES = {  # what a controller can't do in one of its modes, where that is known
+    "2dc8:3013": "No vibration in D-input mode. X-input mode has it, but doesn't send L4 and R4.",
+    "2dc8:3106": "L4 and R4 aren't sent as separate buttons in X-input mode. D-input mode sends them, but has no vibration.",
+}
+
+
+def mode_notes(cfg, pads, ids):
+    """{controller: what it can't do in the mode it is using}"""
+    silent = {g["key"] for g in pads if not g["rumble"]}
+    out = {}
+    for k in controller_names(cfg):
+        note = MODE_NOTES.get("%04x:%04x" % ids[k]) if k in ids else None
+        if note or k in silent:
+            out[k] = note or "This controller offers no vibration in this mode."
+    return out
+
+
+def usb_gamepads():
+    """The ones connected by USB. Most dongles only show one while the controller is switched on."""
+    return [{**g, "id": g["key"]} for g in gamepads() if not g["bluetooth"]]
+
+
+def bt_ids(st):
+    """{Bluetooth address: (vendor, product)} from what BlueZ remembers, also for controllers that are off."""
+    out = {}
+    for d in (st or {}).get("devices", []):
+        m = re.match(r"(?:usb|bluetooth):v([0-9A-F]{4})p([0-9A-F]{4})", d.get("modalias", ""), re.I)
+        if m:
+            out[d["mac"]] = int(m.group(1), 16), int(m.group(2), 16)
+    return out
+
+
+def controller_ids(cfg, pads, st):
+    """{controller: (vendor, product)} for every controller in the list, where known."""
+    known = bt_ids(st)
+    out = {d["mac"]: known[d["mac"]] for d in cfg["controller"]["devices"] if d["mac"] in known}
+    out.update({d["id"]: tuple(int(x, 16) for x in d["id"].split(":")) for d in cfg["controller"]["usb_devices"]})
+    out.update({g["key"]: (g["vid"], g["pid"]) for g in pads if g["key"] in controller_names(cfg)})
+    return out
+
+
+def learn_modes(pads):
+    """Remember which protocol each connected controller speaks, so the list can still say so while it is off."""
+    seen = {g["key"]: g["mode"] for g in pads}
+    with _update_lock:
+        cfg = load_config()
+        old = cfg["controller"]["modes"]
+        new = {k: seen.get(k) or old.get(k) for k in controller_names(cfg) if seen.get(k) or old.get(k)}
+        if new != old:
+            cfg["controller"]["modes"] = new
+            save_config(cfg)
+    return new
+
+
+def connected_now(keys):
+    """The subset of these controllers (Bluetooth addresses and USB IDs) that is connected."""
+    macs = [k for k in keys if MAC_RE.fullmatch(k)]
+    usb = {g["id"] for g in usb_gamepads()} if len(macs) < len(keys) else set()
+    up = set(connected_targets(macs)) if macs else set()
+    return [k for k in keys if k in up or k in usb]
+
+
+def usb_wake_status(cfg):
+    ids = [d["id"] for d in cfg["controller"]["usb_devices"]]
+    out = {"command": f"sudo bash '{APP_DIR / 'setup-controllers.sh'}' wake {' '.join(ids) or '2dc8:3106'}", "enabled": False}
+    missing, off, notes = [], [], []
+    for d in cfg["controller"]["usb_devices"]:
+        # The product ID can change while the controller is off, so look for the maker, as the wake rule does.
+        found = [p for p in SYS_USB.glob("*") if _sysfs(p / "idVendor").lower() == d["id"][:4]]
+        if not found:
+            missing.append(d["name"] or d["id"])
+        for p in found:
+            dev = p.resolve()
+            off += [name for name, state in _wake_chain(dev) if state != "enabled"]
+            notes.append(f"{_sysfs(dev / 'product') or dev.name} "
+                         + ("can signal a wake itself." if (dev / "power/wakeup").exists() else
+                            "can't signal a wake itself, so the PC wakes when the dongle reconnects as the controller switches on."))
+    parts = []
+    if missing:
+        parts.append("Dongle not plugged in: " + ", ".join(missing) + ".")
+    if off:
+        parts.append("Still off: " + ", ".join(dict.fromkeys(off)) + ".")
+    if not USB_RULES_PATH.exists():
+        parts.append("The boot rules aren't installed (an OS update can remove them).")
+    out["enabled"] = bool(ids) and not parts
+    out["detail"] = " ".join(parts + list(dict.fromkeys(notes)))
+    return out
+
+
+def spoofed():
+    """{controller: identity} as installed on the system (the file is only writable by root)."""
+    try:
+        return {k.upper() if len(k) == 17 else k: RENAMED.get(v, v)
+                for k, v in json.loads(SPOOF_CONFIG.read_text())["devices"].items() if RENAMED.get(v, v) in IDENTITIES}  # a model that has since been dropped counts as "Itself"
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def spoof_running():
+    try:
+        return subprocess.run(["systemctl", "is-active", SPOOF_UNIT], capture_output=True, text=True,
+                              timeout=10).stdout.strip() == "active"
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def spoof_outdated():
+    """The root-owned copy of the helper is from an older version of the app."""
+    try:
+        return (SPOOF_CONFIG.parent / "controller_spoof.py").read_bytes() != (APP_DIR / "controller_spoof.py").read_bytes()
+    except OSError:
+        return False
+
+
+STEAM_LOGS = Path.home() / ".local/share/Steam/logs"
+
+
+def steam_mapping(vid, pid):
+    """The button mapping Steam itself uses for this model, from its log. Needed only for models the helper doesn't know."""
+    found = ""
+    head = f"SDL Mapping for {vid:x}/{pid:x}:"
+    for f in sorted(STEAM_LOGS.glob("controller*.txt"), key=lambda f: f.stat().st_mtime):
+        try:
+            with open(f, errors="replace") as lines:
+                for line in lines:
+                    if head not in line:
+                        continue
+                    guid, _name, *items = line.split(head, 1)[1].strip().split(",")
+                    if guid.strip()[28:30] == "68":
+                        continue  # Steam reads this one directly, so the numbers aren't the kernel's
+                    items = [i + "," for i in items if MAPPING_RE.fullmatch(i + ",")][:40]
+                    if any(i.startswith("a:b") for i in items):
+                        found = "".join(items)
+        except OSError:
+            pass
+    return found
+
+
+def set_spoof(key, identity):
+    """Show this controller to Steam as another model, or as itself when identity is empty."""
+    cfg = load_config()
+    if key not in controller_names(cfg):
+        raise AppError("Add this controller first.")
+    if identity and identity not in IDENTITIES:
+        raise AppError("Unknown controller model")
+    ids = controller_ids(cfg, gamepads(), bt_state())
+    if identity and ids.get(key, (0,))[0] == 0x28DE:
+        raise AppError("This is a real Steam controller. Steam already supports it fully, so it can't be shown as another model.")
+    devices = {k: v for k, v in spoofed().items() if k != key}
+    if identity:
+        devices[key] = identity
+    _apply_spoof(devices, ids)
+
+
+def update_spoof():
+    """Install the current helper, keeping every controller's model."""
+    _apply_spoof(spoofed(), controller_ids(load_config(), gamepads(), bt_state()))
+
+
+def _apply_spoof(devices, ids):
+    args = ["spoof-off"]
+    if devices:
+        args = ["spoof"]
+        for k, v in devices.items():
+            mapping = steam_mapping(*ids[k]) if k in ids else ""
+            if v == "generic":
+                own = {"name": controller_names(load_config()).get(k, ""), "assign": custom_assignments().get(k, {})}
+                args.append(f"{k.lower()}={v}={mapping}={pack_custom(own)}")
+            else:
+                args.append(f"{k.lower()}={v}" + (f"={mapping}" if mapping else ""))
+    run_privileged("setup-controllers.sh", args, "change how the controller appears to Steam")
+
+
+# ------------------------------------------------------- custom controllers
+CUSTOM_PATH = CONFIG_PATH.parent / "custom.json"
+
+
+def custom_assignments():
+    """{controller: {physical input: button}} as chosen on the setup screen."""
+    try:
+        data = json.loads(CUSTOM_PATH.read_text())
+        if "profiles" in data:  # saved when there were several named profiles
+            data = {k: data["profiles"][i]["assign"] for k, i in data["use"].items() if i in data["profiles"]}
+        return {k: check_custom({"assign": v})["assign"] for k, v in data.items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def custom_state(key):
+    if key not in controller_names(load_config()):
+        raise AppError("Add this controller first.")
+    try:
+        held = json.loads((GUIDE.parent / f"inputs-{key.lower()}.json").read_text())["active"]
+    except (OSError, ValueError, KeyError):
+        held = {}
+    return {"name": controller_names(load_config())[key], "assign": custom_assignments().get(key, {}), "active": held,
+            "applied": spoofed().get(key) == "generic", "running": spoof_running(), "outdated": spoof_outdated()}
+
+
+def save_custom(key, assign):
+    if key not in controller_names(load_config()):
+        raise AppError("Add this controller first.")
+    every = custom_assignments()
+    before = dict(every)
+    every[key] = check_custom({"assign": assign if isinstance(assign, dict) else {}})["assign"]
+    CUSTOM_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CUSTOM_PATH.write_text(json.dumps(every, indent=1))
+    try:
+        set_spoof(key, "generic")
+    except Exception:  # such as a cancelled password prompt: forget the change
+        CUSTOM_PATH.write_text(json.dumps(before, indent=1))
+        raise
+
+
+# ------------------------------------------- tuning, check-up and health check
+TUNE_PATH = CONFIG_PATH.parent / "tune.json"
+
+
+def _known(key):
+    if key not in controller_names(load_config()):
+        raise AppError("Add this controller first.")
+    return key
+
+
+def tunings():
+    """{controller: {rumble, color}}"""
+    try:
+        return {k: {n: v for n, v in check_live(d).items() if n in ("rumble", "color")}
+                for k, d in json.loads(TUNE_PATH.read_text()).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+ABSENT_PATH = CONFIG_PATH.parent / "absent.json"
+
+
+def clean_absent(items):
+    return sorted({n for n in items if isinstance(n, str) and re.fullmatch("[a-z0-9]{1,8}", n)})[:40]
+
+
+def absent():
+    """{controller: buttons and features it doesn't have}, as marked in the check-up."""
+    try:
+        return {k: clean_absent(v) for k, v in json.loads(ABSENT_PATH.read_text()).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_absent(every):
+    ABSENT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ABSENT_PATH.write_text(json.dumps(every, indent=1))
+
+
+_live_lock = threading.Lock()
+
+
+def write_live(key, **once):
+    """Hand the helper a controller's settings, plus any one-off request (test, check). False if it can't take them."""
+    path = LIVE / f"{key.lower()}.json"
+    with _live_lock:
+        try:
+            data = {**read_live(path), **tunings().get(key, {"rumble": 100, "color": ""}), **once}
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data))
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            return False
+
+
+def _find_pad(key):
+    return next((f for f in find_controllers(SYS_INPUT) if (f.uniq.upper() if f.bluetooth else f.usb_id) == key), None)
+
+
+_mappings = {}
+
+
+def _open_pad(found):
+    """Our own look at a controller the helper doesn't handle."""
+    try:
+        ids = found.vid, found.pid
+        if ids not in _mappings:  # reading Steam's logs is too slow to do at every look
+            _mappings[ids] = steam_mapping(*ids)
+        return Source(found, _mappings[ids], grab=False)
+    except OSError as e:
+        raise AppError(f"Couldn't read the controller: {e}") from None
+
+
+def tune_state(key):
+    shown = spoofed().get(_known(key), "")
+    found = None if shown else _find_pad(key)
+    pad = next((g for g in gamepads() if g["key"] == key), None)
+    own = tunings().get(key, {})
+    return {"name": controller_names(load_config())[key], "identity": shown,
+            "model": IDENTITIES[shown][1] if shown else "", "carries": carries(shown) if shown else None,
+            "connected": bool(pad or (shown and (GUIDE.parent / f"inputs-{key.lower()}.json").exists())),
+            "rumble": own.get("rumble", 100), "color": own.get("color", ""), "absent": absent().get(key, []),
+            "battery": pad and pad["battery"], "charging": bool(pad and pad["charging"]),
+            "lights": bool(found and found.leds), "vid": pad["vid"] if pad else 0, "mode": pad["mode"] if pad else "",
+            "note": mode_notes(load_config(), gamepads(), controller_ids(load_config(), gamepads(), bt_state())).get(key, ""),
+            "running": spoof_running(), "outdated": spoof_outdated(), "live": bool(shown) and LIVE.is_dir()}
+
+
+def checkup_state(key):
+    """What the controller is sending now."""
+    if spoofed().get(_known(key)):
+        write_live(key, check=time.time())  # ask the helper to report for a few seconds
+        try:
+            seen = json.loads((GUIDE.parent / f"inputs-{key.lower()}.json").read_text())
+        except (OSError, ValueError):
+            seen = {}
+        return {"seen": seen if time.time() - seen.get("time", 0) < 5 else {}}
+    found = _find_pad(key)
+    if not found:
+        return {"seen": {}}
+    source = _open_pad(found)
+    try:
+        if "motion" in source.fds.values():
+            source._update_motion()
+        return {"seen": source.snapshot()}
+    finally:
+        source.close()
+
+
+def save_tune(key, body):
+    _known(key)
+    if isinstance(body.get("absent"), list):
+        save_absent({**absent(), key: clean_absent(body["absent"])})
+        return
+    own = tunings()
+    if "rumble" in body or "color" in body:
+        entry = check_live({**own.get(key, {}), **{n: body[n] for n in ("rumble", "color") if n in body}})
+        own[key] = {"rumble": entry["rumble"], "color": entry["color"]}
+        TUNE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TUNE_PATH.write_text(json.dumps(own, indent=1))
+    test = bool(body.get("test"))
+    if spoofed().get(key):
+        if not write_live(key, **({"test": time.time()} if test else {})):
+            raise AppError("Press Update helper first: the installed one can't take these settings yet.")
+    elif test:
+        found = _find_pad(key)
+        if not found:
+            raise AppError("Switch the controller on first.")
+        source = _open_pad(found)
+        try:
+            strength = scaled((0xC000,), own.get(key, {}).get("rumble", 100))[0]
+            source.rumble(strength, strength)
+            time.sleep(0.8)
+            source.rumble(0, 0)
+        finally:
+            source.close()
+
+
+def keep_live():
+    """/run is emptied at each start of the PC and of the helper, so put the saved settings back."""
+    for key in set(tunings()) & set(spoofed()):
+        if not (LIVE / f"{key.lower()}.json").exists():
+            write_live(key)
+
+
+def _os_build():
+    try:
+        found = dict(line.split("=", 1) for line in OS_RELEASE.read_text().splitlines() if "=" in line)
+    except (OSError, ValueError):
+        return ""
+    return found.get("BUILD_ID", found.get("VERSION_ID", "")).strip('"')
+
+
+def health():
+    """What a SteamOS update, or anything else, could have undone. fix: what Repair does about it."""
+    cfg, items = load_config(), []
+
+    def add(title, ok, detail="", fix=""):
+        items.append({"title": title, "ok": bool(ok), "detail": "" if ok else detail, "fix": "" if ok else fix})
+
+    add("Background service starts by itself", autostart_enabled() and linger_enabled(),
+        "It won't run after a restart or in Game Mode.", "autostart")
+    fakes = spoofed()
+    if fakes:
+        add("Controller helper is running", spoof_running(), "Controllers appear as themselves until it runs.", "helper")
+        add("Controller helper is current", not spoof_outdated(), "The installed helper is from an older version.", "helper")
+        try:
+            rules = SPOOF_RULES.read_text()
+        except OSError:
+            rules = ""
+        add("Device permissions are in place", "controller-wake/*" in rules and "ATTRS{phys}" in rules,
+            "The rules that hide real controllers and allow motion sensors are missing or old.", "helper")
+    if cfg["controller"]["devices"]:
+        add("Bluetooth wake is set up", RULES_PATH.exists() and wake_status(cfg)["enabled"],
+            "Controllers may not wake the PC.", "wake")
+    if cfg["controller"]["usb_devices"]:
+        add("USB wake is set up", usb_wake_status(cfg)["enabled"], "Controllers may not wake the PC.", "wake")
+    try:
+        problems = [*GLYPHS.sync(glyph_controllers()), *LOOKS.sync(look_controllers())]
+    except (steam_glyphs.GlyphError, steam_looks.LookError, OSError) as e:
+        problems = [str(e)]
+    add("Button pictures and names are applied in Steam", not problems, " ".join(problems))
+    build = _os_build()
+    try:
+        before = json.loads(HEALTH_PATH.read_text())["build"]
+    except (OSError, ValueError, KeyError, TypeError):
+        before = ""
+    updated = bool(before and build and before != build)
+    if build and all(i["ok"] for i in items):
+        HEALTH_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HEALTH_PATH.write_text(json.dumps({"build": build}))
+    return {"items": items, "updated": updated, "build": build}
+
+
+def repair():
+    """Put right everything health() can. The system parts ask for the password on the desktop."""
+    fixes = {i["fix"] for i in health()["items"]} - {""}
+    if "autostart" in fixes:
+        set_autostart(True)
+    if "helper" in fixes:
+        update_spoof()
+    if "wake" in fixes:
+        enable_wake_privileged(load_config())
+    sync_glyphs()
+
+
+# ------------------------------------------------- button pictures in Steam
+GLYPHS = steam_glyphs.Glyphs(CONFIG_PATH.parent)
+LOOKS = steam_looks.Looks(CONFIG_PATH.parent)
+
+
+def look_controllers():
+    """{controller: what steam_looks needs to find Steam's settings for it}"""
+    cfg, pads = load_config(), gamepads()
+    ids, shown = controller_ids(cfg, pads, bt_state()), spoofed()
+    ports = {g["key"]: g["port"] for g in pads}
+    return {k: {"identity": shown.get(k, ""), "port": ports.get(k, ""),
+                "ids": (IDENTITIES["generic"][3], custom_pid(k)) if shown.get(k) == "generic" else ids.get(k)}
+            for k in controller_names(cfg)}
+
+
+def glyph_controllers():
+    """{controller: (name, its profile)}, as steam_glyphs wants it."""
+    cfg, pads = load_config(), gamepads()
+    ids, shown, modes = controller_ids(cfg, pads, bt_state()), spoofed(), cfg["controller"]["modes"]
+    names, out = controller_names(cfg), {}
+    for k, name in names.items():
+        mode = modes.get(k) or (protocol(*ids[k]) if k in ids else "")
+        if list(names.values()).count(name) > 1:  # two entries with one name: add the mode, and the address if need be
+            twins = [o for o, n in names.items() if n == name and (modes.get(o) or (protocol(*ids[o]) if o in ids else "")) == mode]
+            name = f"{name} ({', '.join(x for x in (mode, k[-5:] if len(twins) > 1 else '') if x)})"
+        out[k] = name, steam_glyphs.profile(shown.get(k), ids.get(k), mode)
+    return out
+
+
+def sync_glyphs():
+    """Bring Steam's pictures in line with the saved sets. Never raises: other work must not fail because of it."""
+    try:
+        for p in GLYPHS.sync(glyph_controllers()):
+            log.warning("Button pictures: %s", p)
+    except (steam_glyphs.GlyphError, OSError) as e:
+        log.warning("Button pictures: %s", e)
+    try:
+        for p in LOOKS.sync(look_controllers()):
+            log.warning("Names and drawings: %s", p)
+    except (steam_looks.LookError, OSError) as e:
+        log.warning("Names and drawings: %s", e)
+
+
 # ------------------------------------------------------------ setup actions
 RULES_PATH = Path("/etc/udev/rules.d/90-bluetooth-wake.rules")
+SPOOF_RULES = Path("/etc/udev/rules.d/72-controller-wake-spoof.rules")
+OS_RELEASE = Path("/etc/os-release")
+HEALTH_PATH = CONFIG_PATH.parent / "health.json"
 OLD_GAME_ENTRY = Path.home() / ".local/share/applications/controller-wake-gamemode.desktop"  # from older versions
 MENU_ENTRY = Path.home() / ".local/share/applications/controller-wake.desktop"
 INSTALL_DIR = Path.home() / ".local/share/controller-wake"
@@ -902,25 +1446,59 @@ def bt_unpair_others(mac, keep):
     return n
 
 
+def bt_turn_off(mac):
+    """Bluetooth has no "power off" command, but nearly all controllers switch themselves off when the PC hangs up."""
+    st = bt_state()
+    if st is None:
+        raise AppError("Couldn't read the Bluetooth state.")
+    links = [d for d in st["devices"] if d["mac"] == mac and d["connected"]]
+    if not links:
+        raise AppError("That controller isn't connected by Bluetooth.")
+    for d in links:
+        try:
+            r = subprocess.run(["busctl", "--system", "call", "org.bluez", f"{d['adapter_path']}/dev_{mac.replace(':', '_')}",
+                                "org.bluez.Device1", "Disconnect"], capture_output=True, text=True, timeout=15)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            raise AppError(f"Couldn't disconnect the controller: {e}")
+        if r.returncode:
+            raise AppError("Couldn't disconnect the controller: " + r.stderr.strip()[-200:])
+    log.info("Turned off %s (Bluetooth disconnected)", links[0]["name"] or mac)
+
+
 def enable_wake_privileged(cfg):
-    """Run enable-bt-wake.sh as root via polkit (shows the desktop's password prompt)."""
+    """Let every controller in the list wake the PC, whichever way it connects."""
     macs = [d["mac"] for d in cfg["controller"]["devices"]]
-    if not macs:
+    ids = [d["id"] for d in cfg["controller"]["usb_devices"]]
+    if not macs and not ids:
         raise AppError("Add at least one controller first.")
-    ad = resolve_adapter(cfg)
+    adapter, problem = [], None
+    if macs:
+        try:
+            adapter = ["--adapter", resolve_adapter(cfg)["hci"]]
+        except AppError as e:
+            if not ids:
+                raise
+            macs, problem = [], e  # still set up the USB ones
+    run_privileged("setup-controllers.sh", ["wake", *adapter, *ids, *macs], "let controllers wake the PC")
+    if problem:
+        raise AppError(f"USB controllers are set up, but not the Bluetooth ones: {problem}")
+
+
+def run_privileged(script, args, purpose):
+    """Run one of the app's scripts as root via polkit (shows the desktop's password prompt)."""
     pk = shutil.which("pkexec")
     if not pk:
         raise AppError("This system has no pkexec, so the app can't ask for your password. "
                        "Run the command shown in the checklist in a terminal instead.")
-    log.info("Asking for permission to enable wake-from-sleep on %s...", ad["hci"])
+    log.info("Asking for permission to %s...", purpose)
     try:
-        r = subprocess.run([pk, shutil.which("bash") or "/bin/bash", str(APP_DIR / "enable-bt-wake.sh"),
-                            "--adapter", ad["hci"], *macs], capture_output=True, text=True, timeout=180)
+        r = subprocess.run([pk, shutil.which("bash") or "/bin/bash", str(APP_DIR / script), *args],
+                           capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         raise AppError("Timed out waiting for the password prompt. It appears on the desktop, not in Game Mode.")
     out = (r.stdout + r.stderr).strip()
     for line in out.splitlines():
-        log.info("wake setup: %s", line)
+        log.info("setup: %s", line)
     if r.returncode in (126, 127):
         raise AppError("The password prompt was cancelled or authentication failed. If you have never set a password "
                        "for this user, open a terminal, run `passwd`, then try again.")
@@ -976,16 +1554,17 @@ def set_done(item, flag):
 def build_checks(cfg, last_resume=None):
     """The setup checklist: what is done, what the app can do, and what only the user can do."""
     done = set(cfg["setup"]["done"])
-    devs = cfg["controller"]["devices"]
+    devs, usb_devs = cfg["controller"]["devices"], cfg["controller"]["usb_devices"]
+    use_bt = bool(devs) or not usb_devs   # with only USB controllers, the Bluetooth steps don't apply
     ha, tv = cfg["home_assistant"], cfg["tv"]
     checks = []
 
-    def add(id, title, ok, detail="", steps=None, action=None, manual=False, optional=False, link=None, command=None):
+    def add(id, title, ok, detail="", steps=None, action=None, manual=False, optional=False, link=None, command=None, outside=""):
         if manual:
             ok = id in done
         checks.append({"id": id, "title": title, "status": "ok" if ok else ("manual" if manual else "todo"),
                        "detail": detail, "steps": steps or [], "action": action, "manual": manual,
-                       "optional": optional, "link": link, "command": command})
+                       "optional": optional, "link": link, "command": command, "outside": outside})
 
     missing = [t for t in ("bluetoothctl", "dbus-monitor") if not shutil.which(t)]
     add("tools", "Bluetooth tools are installed", not missing,
@@ -1021,10 +1600,11 @@ def build_checks(cfg, last_resume=None):
     add("adapter", "Bluetooth adapter is chosen and ready", bool(ads) and chosen is not None and not problems,
         " ".join(x for x in [listing + "." if listing else "", *problems, tip] if x),
         ["Plug the USB Bluetooth adapter that came with the controller straight into a USB port on the back of the PC, not a hub.",
-         "If the PC also has built-in Bluetooth, pick the USB adapter under Bluetooth adapter in 1. Controllers.",
+         "If the PC also has built-in Bluetooth, pick the USB adapter under Bluetooth adapter in Add controller, then Bluetooth controller.",
          "Make sure Bluetooth is enabled in the BIOS. If an adapter is switched off, press the button or run `rfkill unblock bluetooth`."],
         action={"label": "Turn Bluetooth on", "endpoint": "/api/bt/power", "body": {}}
-        if any(a["powered"] is False for a in ads) else None)
+        if any(a["powered"] is False for a in ads) else None,
+        outside="Plug the Bluetooth adapter straight into the PC, and enable Bluetooth in the BIOS if it is off.")
 
     def paired_on(mac):
         if st is None:
@@ -1042,11 +1622,12 @@ def build_checks(cfg, last_resume=None):
             "No controllers added yet." if not devs else "",
             ("Not paired: " + ", ".join(unpaired) + ".") if unpaired else "",
             ("Also paired with another adapter: " + ", ".join(dups) + ". It may reconnect there instead. "
-             "Use Remove from other adapters under 1. Controllers.") if dups else ""] if x)
+             "Use Remove from other adapters on the Controllers page.") if dups else ""] if x)
         or f"{len(devs)} controller(s) paired.",
         ["Put the controller into Bluetooth pairing mode (see its manual; hold the pairing button for 3 seconds).",
-         "Under 1. Controllers, click Scan for controllers, choose it, and click Pair & add.",
-         "If it was previously paired to the PC's built-in Bluetooth, click Remove from other adapters so it reconnects to the USB adapter."])
+         "On the Controllers page, choose Add controller, then Bluetooth controller, click Scan for controllers, choose it, and click Pair & add.",
+         "If it was previously paired to the PC's built-in Bluetooth, click Remove from other adapters so it reconnects to the USB adapter."],
+        outside="Hold the controller's pairing button to put it in pairing mode.")
 
     if is_direct(cfg):
         paired = bool(cfg["samsung"]["token"])
@@ -1062,7 +1643,8 @@ def build_checks(cfg, last_resume=None):
         add("tvlink", "Paired with the TV", ok, detail,
             ["On the TV: Settings > Connection > Network > Expert Settings > turn on IP Remote (menu names vary by model year).",
              "Under 2. TV connection, enter the TV's IP address, click Pair with TV, and choose Allow on the TV.",
-             "Reserve that IP address for the TV in your router, so it doesn't change."])
+             "Reserve that IP address for the TV in your router, so it doesn't change."],
+            outside="Turn on IP Remote in the TV's menus, choose Allow on the TV, and reserve its address in your router.")
         add("tv", "HDMI input chosen", paired and tv["source"].upper().replace(" ", "") in SAMSUNG_INPUTS, "",
             ["Under 3. TV, click the HDMI input your PC is on.",
              "Use the Test buttons to confirm, then Save."])
@@ -1080,7 +1662,8 @@ def build_checks(cfg, last_resume=None):
             ["In Home Assistant, open your profile (bottom-left) and go to the Security tab (the link below opens it).",
              "Scroll to Long-lived access tokens, click Create token, give it any name, and copy it. It is shown only once.",
              "Paste the Home Assistant URL and the token into 2. TV connection and click Connect."],
-            link={"label": "Open Home Assistant token page", "url": ha["url"] + "/profile/security"} if ha["url"] else None)
+            link={"label": "Open Home Assistant token page", "url": ha["url"] + "/profile/security"} if ha["url"] else None,
+            outside="Create the access token in Home Assistant.")
 
         add("tv", "TV and HDMI input chosen", bool(tv["power_entity"] and tv["source"]), "",
             ["Under 3. TV, pick the TV from the list of media players.",
@@ -1091,7 +1674,8 @@ def build_checks(cfg, last_resume=None):
             "", ["On the Samsung TV: Settings > General > Network > Expert Settings > turn on Power On with Mobile (menu names vary by model year).",
                  "Connect the TV with Ethernet if you can; Wi-Fi often can't wake it from standby.",
                  "In Home Assistant, add the Samsung TV integration (powers on via Wake-on-LAN) and the SmartThings integration (switches HDMI inputs).",
-                 "Tick the box when done."], manual=True)
+                 "Tick the box when done."], manual=True,
+            outside="Change the TV's network settings and add the integrations in Home Assistant.")
 
     enabled, linger, active = autostart_enabled(), linger_enabled(), service_active()
     add("autostart", "Runs in the background in both Desktop and Game Mode", enabled and linger,
@@ -1109,19 +1693,41 @@ def build_checks(cfg, last_resume=None):
     wake_ok = bool(devs) and w["supported"] and bool(w["enabled"]) and rules_ok
     detail = w["detail"] + ("" if rules_ok or not w["supported"] else
                             " The saved boot rules are missing (an OS update can remove them), so run it again.")
-    add("wake_linux", "PC is allowed to wake from the controller", wake_ok,
+    add("wake_linux", "PC is allowed to wake from Bluetooth controllers", wake_ok,
         ("Add a controller first. " if not devs else "") + detail,
         ["Press Enable now. A password prompt appears on the desktop (not in Game Mode) and the app applies the settings.",
          "If there's no prompt or it fails: open a terminal, run `passwd` once if you've never set a password, then run the command below.",
          "If it says no wake-capable device was found, this hardware can't wake from Bluetooth: use the Wake-on-LAN fallback under Access & system."],
         action={"label": "Enable now (asks for your password)", "endpoint": "/api/setup/wake", "body": {}},
-        command=w["command"])
+        command=w["command"], outside="Type your password in the prompt on the PC's desktop.")
+
+    if usb_devs:
+        uw = usb_wake_status(cfg)
+        add("wake_usb", "PC is allowed to wake from USB controllers", uw["enabled"], uw["detail"],
+            ["Plug the dongle straight into a USB port on the PC, not a hub.",
+             "Press Enable now. A password prompt appears on the desktop (not in Game Mode) and the app applies the settings.",
+             "If there's no prompt or it fails, run the command below in a terminal.",
+             "Many dongles wake the PC by reconnecting. That also happens when the controller switches itself off, so switch the "
+             "controller off before the PC sleeps, or turn on Go back to sleep on the Controllers page."],
+            action={"label": "Enable now (asks for your password)", "endpoint": "/api/setup/wake", "body": {}},
+            command=uw["command"], outside="Type your password in the prompt on the PC's desktop.")
+    fakes = spoofed()
+    if fakes:
+        old = spoof_outdated()
+        add("spoof", "Controllers are shown to Steam as the models you chose", spoof_running() and not old,
+            ("The helper is from an older version of the app. " if old else "")
+            + ", ".join(f"{controller_names(cfg).get(k, k)}: {IDENTITIES[v][1]}" for k, v in fakes.items() if v in IDENTITIES) + ".",
+            ["If this isn't green, press the button. A password prompt appears on the desktop (not in Game Mode).",
+             "While the helper service isn't running, controllers simply appear as themselves.",
+             "To see why it stopped, run in a terminal: journalctl -u controller-wake-spoof -n 30"],
+            action={"label": "Update helper (asks for your password)", "endpoint": "/api/controllers/update", "body": {}},
+            outside="Type your password in the prompt on the PC's desktop.")
 
     add("bios", "BIOS allows waking from USB/Bluetooth", False, "",
         ["Restart the PC and open the BIOS (usually by tapping Del or F2 at startup).",
          "Look for options named something like: Wake on USB, USB Wake Support, Wake on Bluetooth, or USB Power in S3. Set them to Enabled.",
          "If you see ErP, EuP or Deep Sleep power saving, turn it off: it cuts power to USB while the PC sleeps.",
-         "Save and exit, then tick the box."], manual=True)
+         "Save and exit, then tick the box."], manual=True, outside="Change these settings in the PC's BIOS.")
 
     rd = ""
     if last_resume:
@@ -1134,15 +1740,15 @@ def build_checks(cfg, last_resume=None):
          "This item turns green by itself when the app sees the PC wake with a controller connected.",
          "If the PC stays asleep: try another controller button, or pair a Bluetooth keyboard and try waking with that. "
          "If the keyboard works but the controller doesn't, the controller can't wake the PC; use the Wake-on-LAN fallback under Access & system."],
-        manual=True)
+        manual=True, outside="Put the PC to sleep, then press Home on the controller.")
     checks[-1]["status"] = "ok" if "wake_test" in done else "todo"
     checks[-1]["manual"] = False
 
-    return checks
+    return [c for c in checks if use_bt or c["id"] not in ("adapter", "controllers", "wake_linux")]
 
 
 # -------------------------------------------------------------------- watcher
-GUIDE_BUTTON = 12   # joydev index of BTN_MODE: the Steam/Guide button on the HORIPAD
+BTN_MODE = 0x13C
 MATCH_RULES = [
     "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
     "member='PropertiesChanged',arg0='org.bluez.Device1'",
@@ -1150,6 +1756,17 @@ MATCH_RULES = [
 ]
 PATH_RE = re.compile(r"path=(/org/bluez/\S+?/dev_([0-9A-Fa-f_]{17}))[;\s]")
 BOOL_RE = re.compile(r"boolean (true|false)")
+
+
+def guide_index(fd):
+    """Which joydev button number is Guide on this device (it differs between drivers)."""
+    import fcntl
+    try:
+        count = fcntl.ioctl(fd, 0x80016A12, bytes(1))[0]                            # JSIOCGBUTTONS
+        codes = struct.unpack("512H", fcntl.ioctl(fd, 0x84006A34, bytes(1024)))    # JSIOCGBTNMAP
+        return codes[:count].index(BTN_MODE)
+    except (OSError, ValueError):
+        return 8    # the xpad driver's order
 
 
 def parse_events(lines):
@@ -1193,6 +1810,7 @@ class Watcher(threading.Thread):
         self._run_lock = threading.Lock()   # held while the TV sequence is running
         self._inhibit = None                # systemd "delay sleep" lock, so the TV command can go out first
         self._guide_last = 0.0
+        self._usb_at_sleep = []             # USB controllers that were on when the PC went to sleep
 
     def trigger(self, reason):
         cfg = load_config()
@@ -1251,7 +1869,7 @@ class Watcher(threading.Thread):
             return
         try:
             self._inhibit = subprocess.Popen(
-                ["systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Controller Wake",
+                ["systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Controller Bridge for SteamOS",
                  "--why=Turning the TV off before the PC sleeps", "cat"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
@@ -1276,6 +1894,7 @@ class Watcher(threading.Thread):
             self._last = None   # the monotonic clock stops while asleep, so a sleep must reset the repeat-connect cooldown
         try:
             cfg = load_config()
+            self._usb_at_sleep = connected_now([d["id"] for d in cfg["controller"]["usb_devices"]])
             tv = cfg["tv"]
             entity = input_entity(cfg)
             if not tv["sleep_off"] or not tv["source"] or not entity:
@@ -1296,12 +1915,13 @@ class Watcher(threading.Thread):
             self._release_inhibit()
 
     def watch_buttons(self):
-        """Read the Steam/Guide button (joystick button 12) from each configured controller."""
+        """Read the Steam/Guide button from each configured controller."""
         reading = set()
 
-        def read(node, mac, name):
+        def read(node, name):
             try:
                 fd = os.open(node, os.O_RDONLY)
+                button = guide_index(fd)
                 log.info("Listening for the Guide button on %s (%s)", name, node)
                 try:
                     while True:
@@ -1310,7 +1930,7 @@ class Watcher(threading.Thread):
                             break
                         for i in range(0, len(data) - 7, 8):
                             _t, value, kind, number = struct.unpack("IhBB", data[i:i + 8])
-                            if kind == 1 and number == GUIDE_BUTTON and value == 1:
+                            if kind == 1 and number == button and value == 1:
                                 self.guide_pressed(name)
                 finally:
                     os.close(fd)
@@ -1321,26 +1941,69 @@ class Watcher(threading.Thread):
 
         while True:
             try:
-                targets = {d["mac"].lower(): d["name"] or d["mac"] for d in load_config()["controller"]["devices"]}
-                for js in sorted(Path("/sys/class/input").glob("js*")):
+                targets = {k.lower(): v for k, v in controller_names(load_config()).items()}
+                pads = {g["js"]: g["key"].lower() for g in gamepads()}
+                for js in sorted(SYS_INPUT.glob("js*")):
                     node = f"/dev/input/{js.name}"
-                    try:
-                        uniq = (js / "device/uniq").read_text().strip().lower()
-                    except OSError:
-                        continue
-                    if uniq in targets and node not in reading:
+                    # The helper reports Guide presses of controllers it has taken over (see watch_helper), but older
+                    # versions of it didn't: then use the virtual twin, which names the real one in "phys".
+                    phys = _sysfs(js / "device/phys")
+                    twin = phys[len(PHYS_PREFIX):] if phys.startswith(PHYS_PREFIX) else ""
+                    key = twin or pads.get(js.name)
+                    if key in targets and node not in reading and os.access(node, os.R_OK):
                         reading.add(node)
-                        threading.Thread(target=read, args=(node, uniq, targets[uniq]), daemon=True).start()
+                        threading.Thread(target=read, args=(node, targets[key]), daemon=True).start()
             except Exception as e:  # never let this thread die
                 log.debug("button watcher: %s", e)
             time.sleep(2)
+
+    def watch_helper(self):
+        """The spoof helper rewrites a small file at each Guide press. Models that Steam reads directly have no other sign."""
+        def stamp():
+            try:
+                return GUIDE.stat().st_mtime_ns
+            except OSError:
+                return 0
+        last = stamp()
+        while True:
+            time.sleep(0.2)
+            now = stamp()
+            if now == last:
+                continue
+            last = now
+            try:
+                key = GUIDE.read_text().split()[0]
+                name = {k.lower(): v for k, v in controller_names(load_config()).items()}.get(key)
+                if name:
+                    threading.Thread(target=self.guide_pressed, args=(name,), daemon=True).start()
+            except (OSError, IndexError):
+                pass
+
+    def watch_drawings(self):
+        while True:
+            time.sleep(5)
+            try:
+                keep_live()
+            except Exception as e:
+                log.debug("Live settings: %s", e)
+            try:
+                if any(e.get("drawing") for e in LOOKS.load()["controllers"].values()) or LOOKS.live:
+                    LOOKS.show(look_controllers())
+            except Exception as e:  # never let this end the thread
+                log.debug("Drawings: %s", e)
+
+    def watch_glyphs(self):
+        """A Steam update can bring back its own button pictures."""
+        while True:
+            sync_glyphs()
+            time.sleep(300)
 
     def _handle_resume(self, targets, settle_seconds):
         """Poll for a reconnected controller after resume so we trigger immediately instead of waiting a fixed delay."""
         end = time.monotonic() + settle_seconds
         up = []
         while True:
-            up = connected_targets(targets)
+            up = connected_now(targets)
             if up or time.monotonic() >= end:
                 break
             time.sleep(0.2)
@@ -1350,6 +2013,56 @@ class Watcher(threading.Thread):
         if up:
             set_done("wake_test", True)  # the controller woke the PC: verified
             self.trigger("Resumed from sleep")
+        elif self._usb_at_sleep and load_config()["controller"]["usb_resleep"]:
+            self._back_to_sleep(targets)
+
+    def _back_to_sleep(self, targets):
+        """A dongle that reconnects when its controller switches off wakes the PC. If a USB controller was on when the
+        PC went to sleep and is off now, that is what happened. Can't loop: next time it was already off at sleep."""
+        for _ in range(10):  # a dongle can be slow to come back after sleep, so make sure it really is off
+            time.sleep(1)
+            if connected_now(targets):
+                return
+        log.info("The PC woke because the controller switched off: going back to sleep")
+        try:
+            r = subprocess.run(["systemctl", "suspend"], capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                log.warning("Couldn't go back to sleep: %s", r.stderr.strip())
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            log.warning("Couldn't go back to sleep: %s", e)
+
+    def _seen(self, key, name, connected):
+        """A controller connected or disconnected."""
+        self.connected[key] = connected
+        self.events[key] = {"state": "connected" if connected else "disconnected", "time": time.strftime("%H:%M:%S")}
+        log.info("%s %s", name, "connected" if connected else "disconnected")
+        if connected:
+            threading.Thread(target=self.trigger, args=(f"{name} connected",), daemon=True).start()
+
+    def watch_usb(self):
+        """USB controllers don't announce themselves over D-Bus, so look for gamepads appearing and disappearing."""
+        before = known = None
+        while True:
+            try:
+                pads = gamepads()
+                if known != (known := sorted((g["key"], g["mode"]) for g in pads)):
+                    learn_modes(pads)
+                now = {(g["key"], g["port"]) for g in pads if not g["bluetooth"]}
+                names = {d["id"]: d["name"] or d["id"] for d in load_config()["controller"]["usb_devices"]}
+                present = {i for i, _port in now}
+                for key in names:
+                    self.connected[key] = key in present
+                if before is not None:
+                    for key, _port in now - before:
+                        if key in names:
+                            self._seen(key, names[key], True)
+                    for key in {i for i, _port in before - now} - present:
+                        if key in names:
+                            self._seen(key, names[key], False)
+                before = now
+            except Exception as e:  # never let this thread die
+                log.debug("USB watcher: %s", e)
+            time.sleep(0.5)
 
     def run(self):
         while True:
@@ -1378,7 +2091,7 @@ class Watcher(threading.Thread):
                 if mac == "resume":
                     self._take_inhibit()
                 cfg = load_config()
-                targets = {d["mac"]: d["name"] or d["mac"] for d in cfg["controller"]["devices"]}
+                targets = controller_names(cfg)
                 if not targets:
                     continue
                 if mac == "resume":
@@ -1386,11 +2099,7 @@ class Watcher(threading.Thread):
                                      args=(targets, cfg["controller"]["resume_settle_seconds"]),
                                      daemon=True).start()
                 elif mac in targets:
-                    self.connected[mac] = connected
-                    self.events[mac] = {"state": "connected" if connected else "disconnected", "time": time.strftime("%H:%M:%S")}
-                    log.info("%s %s", targets[mac], "connected" if connected else "disconnected")
-                    if connected:
-                        threading.Thread(target=self.trigger, args=(f"{targets[mac]} connected",), daemon=True).start()
+                    self._seen(mac, targets[mac], connected)
             self.status = "dbus-monitor stopped; restarting"
             log.error("dbus-monitor exited; restarting in 5s")
             time.sleep(5)
@@ -1445,7 +2154,7 @@ def set_autostart(enable):
         if enable:
             UNIT_PATH.parent.mkdir(parents=True, exist_ok=True)
             UNIT_PATH.write_text(
-                "[Unit]\nDescription=Controller Wake\n\n"
+                "[Unit]\nDescription=Controller Bridge for SteamOS\n\n"
                 f'[Service]\nExecStart="{sys.executable}" "{Path(__file__).resolve()}" --no-open --wait\n'
                 "Environment=PYTHONUNBUFFERED=1\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
             _systemctl("daemon-reload")
@@ -1518,13 +2227,25 @@ def uninstall(settings=True, rules=True, linger=False, wol=False):
     def config():
         if not settings:
             return f"Kept your settings in {CONFIG_PATH.parent}"
-        for name in (CONFIG_PATH.name, "config.tmp", "config.toml"):
+        for name in (CONFIG_PATH.name, "config.tmp", "config.toml", "glyphs.json", "glyphs.tmp",
+                     "tune.json", "health.json", "absent.json"):
             (CONFIG_PATH.parent / name).unlink(missing_ok=True)
+        shutil.rmtree(GLYPHS.mine, ignore_errors=True)
         try:
             CONFIG_PATH.parent.rmdir()
         except OSError:
             pass
         return "Deleted your settings, including the saved TV and Home Assistant tokens"
+
+    def looks():
+        LOOKS.restore(forget=settings)
+        if settings:
+            CUSTOM_PATH.unlink(missing_ok=True)
+        return "Steam's own controller names and drawings are back"
+
+    def glyphs():
+        n = GLYPHS.restore(forget=settings)
+        return f"Put back {n} of Steam's own pictures" if n else "Steam's own pictures were already in place"
 
     def system():
         user = getpass.getuser()
@@ -1535,6 +2256,12 @@ def uninstall(settings=True, rules=True, linger=False, wol=False):
                 todo.append(f"loginctl disable-linger {shlex.quote(user)}")
         if rules and RULES_PATH.exists():
             todo += [f"rm -f {shlex.quote(str(RULES_PATH))}", "udevadm control --reload"]
+        if rules and USB_RULES_PATH.exists():
+            todo += [f"rm -f {shlex.quote(str(USB_RULES_PATH))}", "udevadm control --reload"]
+        if SPOOF_CONFIG.exists():
+            todo += [f"systemctl disable --now {SPOOF_UNIT}", f"rm -f /etc/systemd/system/{SPOOF_UNIT}",
+                     "rm -f /etc/udev/rules.d/72-controller-wake-spoof.rules", f"rm -rf {shlex.quote(str(SPOOF_CONFIG.parent))}",
+                     "systemctl daemon-reload", "udevadm control --reload"]
         if not todo:
             return "Nothing to remove"
         manual = "sudo sh -c " + shlex.quote("; ".join(todo))
@@ -1565,8 +2292,10 @@ def uninstall(settings=True, rules=True, linger=False, wol=False):
     step("Menu entries", entries)
     if wol:
         step("Wake-on-LAN", wol_step)
-    if rules or linger:
-        step("Wake-from-sleep rule / lingering", system)
+    if rules or linger or SPOOF_CONFIG.exists():
+        step("Wake-from-sleep rules / controller helper / lingering", system)
+    step("Button pictures in Steam", glyphs)
+    step("Controller names and drawings in Steam", looks)
     step("Settings", config)
     step("App files", files)
 
@@ -1705,7 +2434,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(429, {"error": "Too many wrong passwords. Wait a minute and try again."})
                 else:
                     self._send(401, {"error": "Password required"},
-                               extra={"WWW-Authenticate": 'Basic realm="Controller Wake", charset="UTF-8"'})
+                               extra={"WWW-Authenticate": 'Basic realm="Controller Bridge for SteamOS", charset="UTF-8"'})
                 return False
         self._send(403, {"error": "Forbidden"})
         return False
@@ -1752,7 +2481,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(415, {"error": "JSON only"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if not 0 <= n <= 1_000_000:
+            if not 0 <= n <= (BACKUP_MAX if self.path == "/api/restore" else 1_000_000):
                 return self._send(400, {"error": "Request too large"})
             body = json.loads(self.rfile.read(n) or b"{}")
         except (ValueError, json.JSONDecodeError):
@@ -1774,8 +2503,27 @@ def api_state(_b, _e):
             "local": getattr(REQUEST, "local", True), "lan_address": lan_address()}
 
 
+def release_removed(before, cfg):
+    """Stop showing removed controllers as another model. If that fails (no password), keep them in the list."""
+    shown = spoofed()
+    if not set(shown) & (set(controller_names(before)) - set(controller_names(cfg))):
+        return
+    try:
+        _apply_spoof({k: v for k, v in shown.items() if k in controller_names(cfg)},
+                     controller_ids(cfg, gamepads(), bt_state()))
+    except Exception:
+        update_config({"controller": {f: before["controller"][f] for f in ("devices", "usb_devices")}})
+        raise
+
+
 def api_save(body, _e):
-    return {"config": public_config(update_config(body))}
+    old = load_config()
+    before = controller_names(old)
+    cfg = update_config(body)
+    release_removed(old, cfg)
+    if controller_names(cfg) != before:
+        sync_glyphs()
+    return {"config": public_config(cfg)}
 
 
 def api_tv_pair(body, _e):
@@ -1830,11 +2578,256 @@ def api_unpair_others(body, _e):
     return {"removed": bt_unpair_others(str(body.get("mac", "")).upper(), _chosen())}
 
 
+# ------------------------------------------------- backup, restore and copying
+BACKUP_APP, BACKUP_MAX = "controller-bridge", 4_000_000
+
+
+def _show_as(devices, custom):
+    """Make these the profiles and button set-ups in force. A cancelled password prompt leaves both as they were."""
+    before = custom_assignments()
+    if devices == spoofed() and custom == before:
+        return
+    CUSTOM_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CUSTOM_PATH.write_text(json.dumps(custom, indent=1))
+    changed = devices != spoofed() or any(custom.get(k) != before.get(k) for k, v in devices.items() if v == "generic")
+    if not changed:
+        return
+    try:
+        _apply_spoof(devices, controller_ids(load_config(), gamepads(), bt_state()))
+    except Exception:
+        CUSTOM_PATH.write_text(json.dumps(before, indent=1))
+        raise
+
+
+def backup():
+    """Everything chosen about controllers. No passwords, tokens or TV settings."""
+    cfg = load_config()
+    c, keys = cfg["controller"], set(controller_names(cfg))
+    looks = LOOKS.load()["controllers"]
+    return {"app": BACKUP_APP, "format": 1, "version": APP_VERSION,
+            "controller": {n: c[n] for n in ("devices", "usb_devices", "usb_resleep", "guide_switch", "modes")},
+            "profiles": {k: v for k, v in spoofed().items() if k in keys},
+            "custom": {k: v for k, v in custom_assignments().items() if k in keys},
+            "tune": {k: v for k, v in tunings().items() if k in keys},
+            "absent": {k: v for k, v in absent().items() if k in keys},
+            "looks": {k: {"name": v.get("name", ""), "drawing": v.get("drawing", "")} for k, v in looks.items() if k in keys},
+            "drawings": {k[3:]: v for k, v in LOOKS.pictures().items()},
+            "button_sets": GLYPHS.load()["sets"],
+            "button_pictures": GLYPHS.own()}
+
+
+def _read_backup(data):
+    """The backup with everything checked, before anything is changed."""
+    if not isinstance(data, dict) or data.get("app") != BACKUP_APP or data.get("format") != 1:
+        raise AppError("That file isn't a backup from this app.")
+
+    def table(name):
+        value = data.get(name) or {}
+        if not isinstance(value, dict):
+            raise AppError("The backup is damaged.")
+        return value
+    try:
+        c = table("controller")
+        out = {"devices": clean_devices(c.get("devices", [])), "usb_devices": c.get("usb_devices", [])}
+        keys = {d["mac"] for d in out["devices"]} | {str(d["id"]).lower() for d in out["usb_devices"]}
+        out["options"] = {n: int(bool(c[n])) for n in ("usb_resleep", "guide_switch") if n in c}
+        out["modes"] = {k: str(v)[:40] for k, v in dict(c.get("modes") or {}).items() if k in keys}
+        out["profiles"] = {k: v for k, v in table("profiles").items() if k in keys and v in IDENTITIES}
+        out["custom"] = {k: check_custom(dict(assign=v))["assign"] for k, v in table("custom").items() if k in keys}
+        out["tune"] = {k: {n: check_live(v)[n] for n in ("rumble", "color")} for k, v in table("tune").items() if k in keys}
+        out["absent"] = {k: clean_absent(v) for k, v in table("absent").items() if k in keys}
+        out["looks"] = {}
+        for k, v in table("looks").items():
+            name, drawing = str(v.get("name", "")), str(v.get("drawing", ""))
+            if k in keys and (not name or steam_looks.NAME_RE.fullmatch(name)):
+                out["looks"][k] = {"name": name, "drawing": drawing[:80]}
+        out["drawings"] = {n: str(v) for n, v in table("drawings").items()
+                           if re.fullmatch(r"[A-Za-z0-9 _-]{1,30}", n)}
+        out["button_pictures"] = {n: steam_glyphs.check_svg(v) for n, v in table("button_pictures").items()
+                                  if steam_glyphs.NAME_RE.fullmatch(n)}
+        out["button_sets"] = {}
+        for k, v in table("button_sets").items():
+            if steam_glyphs.profile_type(k) and set(v["pics"]) <= steam_glyphs.BUTTON_IDS:
+                out["button_sets"][k] = bool(v.get("on")), {b: steam_glyphs.clean_choice(p) for b, p in v["pics"].items()}
+    except (KeyError, TypeError, ValueError, AttributeError, steam_glyphs.GlyphError):
+        raise AppError("The backup is damaged.") from None
+    return out
+
+
+def restore_backup(data):
+    """Replace the controller settings with the backup's. Returns anything that couldn't be restored."""
+    new, old, problems = _read_backup(data), load_config(), []
+    lists = {f: old["controller"][f] for f in ("devices", "usb_devices")}
+    cfg = update_config({"controller": {"devices": new["devices"], "usb_devices": new["usb_devices"], **new["options"]}})
+    try:
+        _show_as(new["profiles"], new["custom"])
+    except Exception:
+        update_config({"controller": lists})
+        raise
+    with _update_lock:
+        cfg = load_config()
+        cfg["controller"]["modes"] = {**cfg["controller"]["modes"], **new["modes"]}
+        save_config(cfg)
+    TUNE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TUNE_PATH.write_text(json.dumps(new["tune"], indent=1))
+    for key in new["tune"]:
+        write_live(key)
+    save_absent(new["absent"])
+    for name, svg in new["drawings"].items():
+        try:
+            LOOKS.add_picture(name, svg)
+        except (steam_looks.LookError, OSError) as e:
+            problems.append(f"Drawing {name}: {e}")
+    GLYPHS.mine.mkdir(parents=True, exist_ok=True)
+    for name, svg in new["button_pictures"].items():
+        (GLYPHS.mine / f"{name}.svg").write_text(svg, encoding="utf-8")
+    pads = look_controllers()
+    for key, look in new["looks"].items():
+        try:
+            LOOKS.set(key, look["name"], look["drawing"], pads)
+        except (steam_looks.LookError, OSError) as e:
+            problems.append(f"Name and drawing of {key}: {e}")
+    for profile, (on, pics) in new["button_sets"].items():
+        try:
+            GLYPHS.save_set(profile, on, pics, glyph_controllers())
+        except (steam_glyphs.GlyphError, OSError) as e:
+            problems.append(f"Button pictures for {steam_glyphs.profile_name(profile)}: {e}")
+    sync_glyphs()
+    return problems
+
+
+def copy_settings(source, target):
+    """Give one controller another's profile, button set-up, vibration, light colour and drawing. Not its name."""
+    names = controller_names(load_config())
+    if source not in names or target not in names or source == target:
+        raise AppError("Choose two different controllers from your list.")
+    ids = controller_ids(load_config(), gamepads(), bt_state())
+    devices, custom = spoofed(), custom_assignments()
+    if ids.get(target, (0,))[0] != 0x28DE:  # a real Steam controller is never shown as another model
+        devices.pop(target, None)
+        if source in devices:
+            devices[target] = devices[source]
+    custom.pop(target, None)
+    if source in custom:
+        custom[target] = custom[source]
+    _show_as(devices, custom)
+    own = tunings()
+    own.pop(target, None)
+    if source in own:
+        own[target] = own[source]
+    TUNE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TUNE_PATH.write_text(json.dumps(own, indent=1))
+    write_live(target, **own.get(target, {"rumble": 100, "color": ""}))
+    looks = LOOKS.load()["controllers"]
+    drawing = looks.get(source, {}).get("drawing", "")
+    if drawing or looks.get(target, {}).get("drawing"):
+        LOOKS.set(target, looks.get(target, {}).get("name", ""), drawing, look_controllers())
+    sync_glyphs()
+
+
 def api_uninstall(body, _e):
     report, followups = uninstall(settings=bool(body.get("settings")), rules=bool(body.get("rules")),
                                   linger=bool(body.get("linger")), wol=bool(body.get("wol")))
     threading.Timer(1.5, _shutdown_self).start()  # let this response reach the browser first
     return {"report": report, "followups": followups}
+
+
+def api_controllers(_b, _e):
+    cfg, pads, st = load_config(), gamepads(), bt_state()
+    modes = learn_modes(pads)
+    ids = controller_ids(cfg, pads, st)
+    return {"gamepads": pads, "modes": {k: modes.get(k) or protocol(*ids[k]) if k in ids else modes.get(k, "")
+                                        for k in controller_names(cfg)},
+            "notes": mode_notes(cfg, pads, ids),
+            "steam": [k for k, v in ids.items() if v[0] == 0x28DE],
+            "spoofed": spoofed(), "profiles": {k: steam_glyphs.profile(None, ids.get(k), modes.get(k) or (protocol(*ids[k]) if k in ids else ""))
+                                              for k in controller_names(cfg)},
+            "spoof_running": spoof_running(), "spoof_outdated": spoof_outdated(),
+            "wake": {"bluetooth": bool(cfg["controller"]["devices"] and RULES_PATH.exists() and wake_status(cfg)["enabled"]),
+                     "usb": usb_wake_status(cfg)["enabled"]},
+            "identities": [{"key": k, "brand": v[0], "name": v[1]} for k, v in IDENTITIES.items()]}
+
+
+def api_spoof(body, _e):
+    key = str(body.get("key", ""))
+    set_spoof(key.upper() if len(key) == 17 else key.lower(), str(body.get("identity") or ""))
+    sync_glyphs()  # another model uses other picture files
+    return {"ok": True}
+
+
+def _glyph_error(fn):
+    def inner(b, e):
+        try:
+            return fn(b, e)
+        except (steam_glyphs.GlyphError, steam_looks.LookError) as err:
+            raise AppError(str(err)) from None
+    return inner
+
+
+def _rename(key, name):
+    """The name shown in this app's own list."""
+    c = load_config()["controller"]
+    patch = {f: [{**d, "name": name} if d.get(i) == key else d for d in c[f]]
+             for f, i in (("devices", "mac"), ("usb_devices", "id"))}
+    update_config({"controller": patch})
+
+
+@_glyph_error
+def api_look(_b, key):
+    return {**LOOKS.describe(key, look_controllers()), "name": controller_names(load_config())[key]}
+
+
+@_glyph_error
+def api_look_save(body, _e):
+    key, name = str(body.get("key", "")), str(body.get("name") or "").strip()
+    pads = look_controllers()
+    before = LOOKS.load()["controllers"].get(key, {}).get("name", "")
+    # Steam's name is only touched once a name is typed here; an unchanged box must not overwrite the one Steam has.
+    steam_name = name if name and (before or name != controller_names(load_config()).get(key)) else ""
+    problems = LOOKS.set(key, steam_name, str(body.get("drawing") or ""), pads)
+    if name:
+        _rename(key, name)
+    return {**api_look(None, key), "problems": problems}
+
+
+@_glyph_error
+def api_drawing(body, _e):
+    key = str(body.get("key", ""))
+    if body.get("delete"):
+        LOOKS.delete_picture(str(body["delete"]))
+        added = ""
+    else:
+        added = LOOKS.add_picture(str(body.get("name", "")), str(body.get("svg", "")))
+    LOOKS.show(look_controllers())
+    return {**api_look(None, key), "added": added}
+
+
+@_glyph_error
+def api_glyphs(_b, key):
+    return GLYPHS.describe(key, glyph_controllers())
+
+
+@_glyph_error
+def api_glyphs_save(body, _e):
+    key, pads = str(body.get("key", "")), glyph_controllers()
+    problems = GLYPHS.save_set(key, body.get("on", True), body.get("pics") or {}, pads)
+    return {**GLYPHS.describe(key, pads), "problems": problems}
+
+
+@_glyph_error
+def api_restore(body, _e):
+    return {"problems": restore_backup(body.get("backup"))}
+
+
+@_glyph_error
+def api_copy(body, _e):
+    copy_settings(str(body.get("from", "")), str(body.get("to", "")))
+    return {"ok": True}
+
+
+def api_turn_off(body, _e):
+    bt_turn_off(str(body.get("mac", "")).upper())
+    return {"ok": True}
 
 
 def _restart_self():
@@ -1871,6 +2864,15 @@ GET_ROUTES = {
     "/api/ha/entities": lambda b, e: {"entities": ha_entities(load_config())},
     "/api/ha/sources": lambda b, e: ha_sources(load_config(), e),
     "/api/checks": api_checks,
+    "/api/controllers": api_controllers,
+    "/api/glyphs": api_glyphs,
+    "/api/look": api_look,
+    "/api/custom": lambda _b, key: custom_state(str(key)),
+    "/api/tune": lambda _b, key: tune_state(str(key)),
+    "/api/checkup": lambda _b, key: checkup_state(str(key)),
+    "/api/health": lambda _b, _e: health(),
+    "/api/backup": _glyph_error(lambda b, e: backup()),
+    "/api/glyphs/pictures": _glyph_error(lambda b, e: {"pictures": GLYPHS.pictures()}),
     "/api/bt/adapters": lambda b, e: {"adapters": bt_adapters(), "chosen": load_config()["controller"]["adapter"]},
     "/api/wol": lambda b, e: {"interfaces": net_interfaces()},
 }
@@ -1878,6 +2880,8 @@ LOCAL_ONLY = {"/api/web", "/api/uninstall"}
 POST_ROUTES = {
     "/api/web": api_web,
     "/api/config": api_save,
+    "/api/restore": api_restore,
+    "/api/copy": api_copy,
     "/api/ha/test": api_ha_test,
     "/api/tv/pair": api_tv_pair,
     "/api/test/power": _action(lambda c: power_on(c, 1)),
@@ -1888,6 +2892,15 @@ POST_ROUTES = {
     "/api/restart": api_restart,
     "/api/setup/done": api_done,
     "/api/setup/wake": lambda b, e: enable_wake_privileged(load_config()) or {"ok": True},
+    "/api/controllers/spoof": api_spoof,
+    "/api/controllers/update": lambda b, e: update_spoof() or {"ok": True},
+    "/api/controllers/off": api_turn_off,
+    "/api/custom": lambda b, _e: save_custom(str(b.get("key", "")), b.get("assign")) or {"ok": True},
+    "/api/glyphs": api_glyphs_save,
+    "/api/tune": lambda b, _e: save_tune(str(b.get("key", "")), b) or {"ok": True},
+    "/api/health/repair": lambda _b, _e: repair() or health(),
+    "/api/look": api_look_save,
+    "/api/drawing": api_drawing,
     "/api/bt/power": api_power,
     "/api/bt/unpair-others": api_unpair_others,
     "/api/bt/scan": lambda b, e: {"devices": bt_scan(adapter=_chosen())},
@@ -1951,6 +2964,10 @@ def main():
     Handler.watcher.start()
     if os.name != "nt":
         threading.Thread(target=Handler.watcher.watch_buttons, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_usb, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_helper, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_glyphs, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_drawings, daemon=True).start()
     log.info("GUI at %s", url)
     if server.server_address[0] == "0.0.0.0":
         log.info("Also reachable from your network at http://%s:%d (password required)", lan_address(), args.port)

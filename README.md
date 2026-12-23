@@ -1,17 +1,11 @@
-# Controller Wake (ConnectAndSwitchForSteamOS)
+# Controller Bridge for SteamOS
 
-When a Bluetooth controller connects, this turns on your TV and switches it to your SteamOS PC's HDMI input. It can also wake the PC from sleep (where the hardware allows it) and turn the TV off when the PC sleeps.
+Formerly Controller Wake. It does two jobs on a SteamOS PC:
 
-It controls a Samsung TV directly over your home network (the TV's **IP Remote** setting), or works through Home Assistant. Settings are changed in a web page served by the PC.
+- **Wake the TV and PC:** when a controller connects, it turns on the TV and switches to the PC's HDMI input, and can wake the PC from sleep where the hardware allows it.
+- **Controllers in Steam:** show a controller that Steam doesn't support as one it does, or as a Generic controller with your own button setup, and choose its name, button pictures and drawing.
 
-## Files
-
-| File | What it does |
-|---|---|
-| `controller_wake.py` | The app: watches the controllers, controls the TV, serves the settings page |
-| `ui.html` | The settings page |
-| `install.sh` | Copies the app into your home folder and adds a menu entry |
-| `enable-bt-wake.sh` | Lets the PC wake from Bluetooth; the app runs it with your password |
+The TV is controlled directly (Samsung, using its **IP Remote** setting) or through Home Assistant. Everything is set up in a web page served by the PC.
 
 ## Install
 
@@ -32,18 +26,24 @@ cd ConnectAndSwitchForSteamOS-releases
 bash install.sh
 ```
 
-3. Open **Controller Wake** from the application menu and follow the setup checklist.
+3. Open **Controller Bridge for SteamOS** from the application menu and follow the setup checklist.
 
 ## Update
 
-In the same folder, run `git pull` and then `bash install.sh` again. Your settings are kept.
+In the same folder, run `git pull` and then `bash install.sh` again. Your settings are kept. If the app then shows **Update helper**, press it.
 
 ## Uninstall
 
 Use the **Uninstall** card in the app (under *Access & system* on large screens).
 
+## What changes on your PC
+
+- The app installs into your home folder and needs no root for waking the TV.
+- Changing how controllers look to Steam uses a small helper that runs as root. The app installs it after you enter your password.
+- Button pictures and drawings use Steam's debugging connection, which only listens on the PC itself. No Steam program files are edited.
+
 ## Notes
 
-- Tested on one SteamOS mini PC with a 2024 Samsung QLED TV and the Wireless HORIPAD for Steam. Other hardware may behave differently.
-- Samsung does not document the IP Remote interface, so a TV firmware update could change it.
-- Not affiliated with Valve, Samsung or HORI. Provided as is, without warranty.
+- Tested on one SteamOS mini PC with a 2024 Samsung QLED TV. Other hardware may behave differently, and battery, lights, rumble strength, keyboard actions and gyro have not been tried on real hardware.
+- Samsung does not document the IP Remote interface, so a TV firmware update could change it. A Steam update could also stop the drawings from appearing.
+- Not affiliated with Valve, Samsung, HORI, GameSir or 8BitDo. Their names and logos belong to them. Provided as is, without warranty.
