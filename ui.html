@@ -241,6 +241,14 @@
   </section>
 
   <section data-page="controllers" class="card">
+    <h2>Remote control or keyboard</h2>
+    <p class="hint" style="margin-top:0">For a USB remote or keyboard with its own receiver. When it wakes the PC from sleep, the TV turns on and switches to this PC. To do the same while the PC is on, choose a wake button.</p>
+    <label for="remote-dev">Remote</label>
+    <div class="row"><select id="remote-dev"></select><button class="fit primary" id="remote-add">Add remote</button><button class="fit" id="remote-learn">Set wake button</button><button class="fit" id="remote-remove" style="display:none">Remove</button></div>
+    <div class="msg" id="remote-msg" role="status"></div>
+  </section>
+
+  <section data-page="controllers" class="card">
     <h2>When controllers connect</h2>
     <p class="hint" style="margin-top:0">The TV turns on when any controller you have added connects.</p>
     <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="usb_resleep" style="width:auto"> Go back to sleep if the PC woke only because a USB controller switched itself off</label>
@@ -535,7 +543,7 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
 <script>
 const $ = id => document.getElementById(id);
 
-const UI_VERSION = '60';
+const UI_VERSION = '61';
 const FIELDS = {
   adapter:['controller','adapter'],
   ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],
@@ -810,7 +818,7 @@ function renderControllers() {
     return row;
   }));
   if (!allControllers().length) $('ctrl-list').append(el('p', 'hint', 'No controllers yet. Use “Add controller” above.'));
-  const need = (controllers.length && !info.wake.bluetooth) || (usbControllers.length && !info.wake.usb);
+  const need = (controllers.length && !info.wake.bluetooth) || ((usbControllers.length || remoteSet) && !info.wake.usb);
   $('wake-row').style.display = infoLoaded && need ? '' : 'none';
   $('helper-row').style.display = info.spoof_outdated && Object.keys(info.spoofed).length ? '' : 'none';
   renderPicks(); updateControllers();
@@ -1570,6 +1578,7 @@ async function init() {
   loadAdapters().then(loadDevices).catch(() => {});
   renderControllers();
   loadControllers().catch(e => listMsg('✗ ' + e.message, 'bad'));
+  loadRemote().catch(e => remoteMsg('✗ ' + e.message, 'bad'));
   api('/api/wol').then(w => { wolIfs = w.interfaces; renderWol(); }).catch(() => renderWol());
   showMethod();
   if (c.home_assistant.token_set && c.tv.method === 'ha') {
@@ -1600,6 +1609,39 @@ $('dev-scan').onclick = e => ctrlBusy(e.target, async () => {
   const found = $('dev').options.length - 1;
   ctrlMsg(found ? `✓ Scan finished: ${found} device(s) found. Choose your controller, then click Pair & add.`
                 : '✗ Nothing found. Put the controller in pairing mode (see its manual), then scan again.', found ? 'ok' : 'bad');
+});
+// ---- remote control or keyboard
+let remoteSet = false;
+function remoteMsg(text, kind) { const m = $('remote-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+async function loadRemote() {
+  const r = await api('/api/remote'), sel = $('remote-dev');
+  const list = [...r.devices];
+  if (r.remote.id && !list.some(d => d.id === r.remote.id)) list.push(r.remote);
+  sel.replaceChildren(...(list.length ? list.map(d => opt(d.id, `${d.name} (${d.id})`)) : [opt('', 'No remote or keyboard found: plug its receiver in')]));
+  if (r.remote.id) sel.value = r.remote.id;
+  remoteSet = !!r.remote.id;
+  $('remote-learn').disabled = !list.length;
+  $('remote-add').disabled = !list.length;
+  $('remote-add').style.display = r.remote.id ? 'none' : '';
+  $('remote-remove').style.display = r.remote.id ? '' : 'none';
+  if (r.remote.id) remoteMsg(`✓ ${r.remote.name} added. While the PC is on: ${r.label ? `the ${r.label} button switches the TV` : 'no wake button chosen yet'}.`
+    + (r.connected ? '' : ' The receiver is not plugged in.')
+    + ' To let it wake the PC from sleep, press “Let these controllers wake the PC” if that button is shown.', 'ok');
+  else remoteMsg('');
+}
+$('remote-learn').onclick = e => busy(e.target, async () => {
+  remoteMsg('Now press the wake button on the remote (you have 12 seconds)…', 'act');
+  try { await api('/api/remote/learn', {id: $('remote-dev').value}); await loadRemote(); loadChecks(); loadControllersIfIdle(); }
+  catch (err) { remoteMsg('✗ ' + err.message, 'bad'); }
+});
+$('remote-add').onclick = e => busy(e.target, async () => {
+  const o = $('remote-dev').selectedOptions[0];
+  if (!o || !o.value) return;
+  await api('/api/config', {controller: {remote: {id: o.value, name: o.textContent.replace(/ \([0-9a-f:]+\)$/, '')}}});
+  await loadRemote(); loadChecks(); loadControllersIfIdle();
+});
+$('remote-remove').onclick = e => busy(e.target, async () => {
+  await api('/api/config', {controller: {remote: {}}}); await loadRemote(); loadChecks(); loadControllersIfIdle();
 });
 $('usb-refresh').onclick = e => usbBusy(e.target, loadControllers);
 $('usb-add').onclick = e => usbBusy(e.target, async () => {

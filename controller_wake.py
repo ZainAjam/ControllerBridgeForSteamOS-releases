@@ -46,10 +46,11 @@ CONFIG_PATH = Path(os.environ.get(
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "60"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "61"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
-    "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5},
+    "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5,
+                   "remote": {}},  # a keyboard / remote: {id, name, key}; key 0 = no button chosen
     "home_assistant": {"url": "", "token": ""},
     "tv": {"method": "ha", "power_entity": "", "source_entity": "", "source": "", "source_delay": 10, "sleep_off": 1, "volume": ""},  # volume: "" leaves it alone
     "samsung": {"ip": "", "port": 1516, "token": "", "fingerprint": ""},  # direct control ("IP Remote" on the TV)
@@ -132,6 +133,8 @@ def load_config():
             _merge(cfg, raw)
             modes = old.get("modes")  # its keys are controllers, which _merge doesn't know
             cfg["controller"]["modes"] = {str(k): str(v) for k, v in modes.items()} if isinstance(modes, dict) else {}
+            if isinstance(old.get("remote"), dict):
+                cfg["controller"]["remote"] = old["remote"]
         except FileNotFoundError:
             pass
         except json.JSONDecodeError as e:
@@ -179,6 +182,19 @@ def clean_usb_devices(items):
     return list(out.values())
 
 
+def clean_remote(item):
+    if not item:
+        return {}
+    try:
+        usb_id, key = str(item["id"]).strip().lower(), int(item.get("key") or 0)
+        name = str(item.get("name", "")).strip()[:60]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise AppError("The remote's settings are invalid")
+    if not USB_ID_RE.fullmatch(usb_id) or not 0 <= key < 0x300:
+        raise AppError("The remote's settings are invalid")
+    return {"id": usb_id, "name": name or usb_id, "key": key}
+
+
 def controller_names(cfg):
     """Every controller being watched: Bluetooth address or USB ID -> name."""
     c = cfg["controller"]
@@ -219,6 +235,9 @@ def _update_config(patch):
                 continue  # managed through set_web_access(), from this PC only
             if section == "samsung" and key != "ip":
                 continue  # set only by pairing with the TV
+            if key == "remote":
+                cfg[section][key] = clean_remote(val)
+                continue
             if key == "devices":
                 cfg[section][key] = clean_devices(val)
                 continue
@@ -826,6 +845,7 @@ def wake_status(cfg):
 # ------------------------------------------------------------- usb controllers
 SYS_INPUT = Path("/sys/class/input")
 SYS_USB = Path("/sys/bus/usb/devices")
+SYS_WAKEUP = Path("/sys/class/wakeup")
 USB_RULES_PATH = Path("/etc/udev/rules.d/90-usb-controller-wake.rules")
 SPOOF_CONFIG = Path("/etc/controller-wake/spoof.json")
 SPOOF_UNIT = "controller-wake-spoof.service"
@@ -926,11 +946,127 @@ def connected_now(keys):
     return [k for k in keys if k in up or k in usb]
 
 
+# ------------------------------------------------- remote control / keyboard
+# A keyboard or air-mouse remote with its own receiver. Waking the PC with it turns on the TV and switches to this PC.
+# While the PC is on, one button chosen by the user does the same. Only that button is looked at: nothing typed is stored.
+KEY_NAMES = {1: "Esc", 28: "Enter", 57: "Space", 102: "Home", 116: "Power", 127: "Menu", 139: "Menu", 142: "Sleep",
+             143: "Wake up", 158: "Back", 172: "Home page", 353: "OK"}
+KEY_EVENT = struct.Struct("llHHi")
+
+
+def key_name(code):
+    return KEY_NAMES.get(code, f"key {code}")
+
+
+def _has_key(node, code):
+    """Whether /sys/class/input/eventN can send this key (the list is hex words, the highest first)."""
+    words = _sysfs(node / "device/capabilities/key").split()
+    size = 8 * struct.calcsize("l")
+    i = len(words) - 1 - code // size
+    return 0 <= i < len(words) and bool(int(words[i], 16) >> (code % size) & 1)
+
+
+def input_nodes():
+    """Every USB and Bluetooth input device: (event node, "vvvv:pppp", name)."""
+    for node in sorted(SYS_INPUT.glob("event*")):
+        vid, pid = _sysfs(node / "device/id/vendor").lower(), _sysfs(node / "device/id/product").lower()
+        if _sysfs(node / "device/id/bustype") not in ("0003", "0005") or not vid or vid == "28de" \
+                or _sysfs(node / "device/phys").startswith(PHYS_PREFIX):
+            continue
+        yield node, f"{vid}:{pid}", _sysfs(node / "device/name")
+
+
+def remote_choices():
+    """Connected devices that have a keyboard."""
+    names, keyboards = {}, set()
+    for node, usb_id, name in input_nodes():
+        names[usb_id] = min(names.get(usb_id, name), name, key=len)
+        if _has_key(node, 28):  # Enter
+            keyboards.add(usb_id)
+    return [{"id": i, "name": names[i]} for i in sorted(keyboards)]
+
+
+def remote_nodes(usb_id):
+    return [f"/dev/input/{node.name}" for node, i, _name in input_nodes() if i == usb_id]
+
+
+def read_keys(nodes, seconds, wanted):
+    """The first key pressed on these nodes that wanted(code) accepts, or None after the time is up."""
+    import select
+    fds = []
+    try:
+        for n in nodes:
+            try:
+                fds.append(os.open(n, os.O_RDONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        if not fds:
+            raise OSError("The remote can't be read")
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            for fd in select.select(fds, [], [], left)[0]:
+                data = os.read(fd, KEY_EVENT.size * 32)
+                for i in range(0, len(data) - KEY_EVENT.size + 1, KEY_EVENT.size):
+                    _sec, _usec, kind, code, value = KEY_EVENT.unpack_from(data, i)
+                    if kind == 1 and value == 1 and wanted(code):
+                        return code
+        return None
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def learn_remote(usb_id, seconds=12):
+    """Wait for a press on the chosen remote and save that button as its wake button."""
+    found = {d["id"]: d["name"] for d in remote_choices()}
+    if usb_id not in found:
+        raise AppError("That remote isn't connected. Plug its receiver in and try again.")
+    try:
+        # not mouse or gamepad buttons (0x100-0x15f): moving the pointer and clicking mustn't become the wake button
+        code = read_keys(remote_nodes(usb_id), seconds, lambda c: c < 0x100 or c >= 0x160)
+    except OSError as e:
+        raise AppError(str(e))
+    if code is None:
+        raise AppError("No button press arrived. Press a different button on the remote (some are infrared only).")
+    update_config({"controller": {"remote": {"id": usb_id, "name": found[usb_id], "key": code}}})
+    return {"key": code, "label": key_name(code)}
+
+
+def remote_status(cfg):
+    remote = cfg["controller"]["remote"]
+    return {"devices": remote_choices(), "remote": remote, "label": key_name(remote["key"]) if remote.get("key") else "",
+            "connected": bool(remote) and bool(remote_nodes(remote["id"]))}
+
+
+def wake_sources():
+    """How often each device has signalled a wake since the PC started."""
+    out = {}
+    for d in SYS_WAKEUP.glob("*"):
+        name, count = _sysfs(d / "name"), _sysfs(d / "event_count")
+        if name and count.isdigit():
+            out[name] = out.get(name, 0) + int(count)
+    return out
+
+
+def remote_woke(usb_id, before, after):
+    """Whether the remote's receiver, or a hub it is plugged into, signalled a wake between the two counts."""
+    ports = [p.name for p in SYS_USB.glob("*")
+             if f"{_sysfs(p / 'idVendor')}:{_sysfs(p / 'idProduct')}".lower() == usb_id]
+    chain = {".".join(port.split(".")[:n + 1]) for port in ports for n in range(len(port.split(".")))}
+    return any(after.get(name, 0) > before.get(name, 0) for name in chain)
+
+
+def usb_wake_list(cfg):
+    """USB devices that should be able to wake the PC: the dongles of the controllers, and the remote."""
+    remote = cfg["controller"]["remote"]
+    return cfg["controller"]["usb_devices"] + ([remote] if remote else [])
+
+
 def usb_wake_status(cfg):
-    ids = [d["id"] for d in cfg["controller"]["usb_devices"]]
+    ids = [d["id"] for d in usb_wake_list(cfg)]
     out = {"command": f"sudo bash '{APP_DIR / 'setup-controllers.sh'}' wake {' '.join(ids) or '2dc8:3106'}", "enabled": False}
     missing, off, notes = [], [], []
-    for d in cfg["controller"]["usb_devices"]:
+    for d in usb_wake_list(cfg):
         # The product ID can change while the controller is off, so look for the maker, as the wake rule does.
         found = [p for p in SYS_USB.glob("*") if _sysfs(p / "idVendor").lower() == d["id"][:4]]
         if not found:
@@ -1499,7 +1635,7 @@ def bt_turn_off(mac):
 def enable_wake_privileged(cfg):
     """Let every controller in the list wake the PC, whichever way it connects."""
     macs = [d["mac"] for d in cfg["controller"]["devices"]]
-    ids = [d["id"] for d in cfg["controller"]["usb_devices"]]
+    ids = [d["id"] for d in usb_wake_list(cfg)]
     if not macs and not ids:
         raise AppError("Add at least one controller first.")
     adapter, problem = [], None
@@ -1737,9 +1873,9 @@ def build_checks(cfg, last_resume=None):
         action={"label": "Enable now (asks for your password)", "endpoint": "/api/setup/wake", "body": {}},
         command=w["command"], outside="Type your password in the prompt on the PC's desktop.")
 
-    if usb_devs:
+    if usb_wake_list(cfg):
         uw = usb_wake_status(cfg)
-        add("wake_usb", "PC is allowed to wake from USB controllers", uw["enabled"], uw["detail"],
+        add("wake_usb", "PC is allowed to wake from USB controllers" if usb_devs else "PC is allowed to wake from the remote", uw["enabled"], uw["detail"],
             ["Plug the dongle straight into a USB port on the PC, not a hub.",
              "Press Enable now. A password prompt appears on the desktop (not in Game Mode) and the app applies the settings.",
              "If there's no prompt or it fails, run the command below in a terminal.",
@@ -1847,6 +1983,7 @@ class Watcher(threading.Thread):
         self._inhibit = None                # systemd "delay sleep" lock, so the TV command can go out first
         self._guide_last = 0.0
         self._usb_at_sleep = []             # USB controllers that were on when the PC went to sleep
+        self._wake_before = {}              # wake signals counted before the PC went to sleep
 
     def trigger(self, reason):
         cfg = load_config()
@@ -1866,34 +2003,35 @@ class Watcher(threading.Thread):
             self.last_result = f"failed: {e}"
             log.error("TV wake failed: %s", e)
 
-    def guide_pressed(self, name):
-        """The Steam/Guide button was pressed: make sure the TV is on the PC's input."""
+    def guide_pressed(self, name, what="Guide button"):
+        """The Steam/Guide button, or the remote's wake button, was pressed: make sure the TV is on the PC's input."""
         cfg = load_config()
         tv = cfg["tv"]
-        if not cfg["controller"]["guide_switch"] or not tv["source"] or not input_entity(cfg):
+        wanted = cfg["controller"]["guide_switch"] or what != "Guide button"
+        if not wanted or not tv["source"] or not input_entity(cfg):
             return
         if time.monotonic() - self._guide_last < cfg["timing"]["guide_debounce_seconds"]:
             return
         self._guide_last = time.monotonic()
         if not self._run_lock.acquire(blocking=False):
-            log.info("Guide button: TV sequence already running")
+            log.info("%s: TV sequence already running", what)
             return
         try:
             st = tv_state(cfg, input_entity(cfg))
             if st is not None and not tv_is_up(st):
-                log.info("Guide button (%s): TV is off, turning it on", name)
+                log.info("%s (%s): TV is off, turning it on", what, name)
                 run_all(cfg)
             elif st is not None and str((st.get("attributes") or {}).get("source") or "").lower() == tv["source"].lower():
-                log.info("Guide button (%s): TV is already on %s", name, tv["source"])
+                log.info("%s (%s): TV is already on %s", what, name, tv["source"])
             else:
-                log.info("Guide button (%s): switching TV to %s", name, tv["source"])
+                log.info("%s (%s): switching TV to %s", what, name, tv["source"])
                 switch_source(cfg)
                 apply_volume(cfg)
             self.last_trigger = time.strftime("%H:%M:%S")
             self.last_result = "ok"
         except AppError as e:
             self.last_result = f"failed: {e}"
-            log.error("Guide button: TV switch failed: %s", e)
+            log.error("%s: TV switch failed: %s", what, e)
         finally:
             self._run_lock.release()
 
@@ -1927,6 +2065,7 @@ class Watcher(threading.Thread):
     def going_to_sleep(self):
         """The PC is about to sleep: turn the TV off if it is showing this PC."""
         started = time.monotonic()
+        self._wake_before = wake_sources()
         with self._lock:
             self._last = None   # the monotonic clock stops while asleep, so a sleep must reset the repeat-connect cooldown
         try:
@@ -1994,6 +2133,22 @@ class Watcher(threading.Thread):
                 log.debug("button watcher: %s", e)
             time.sleep(2)
 
+    def watch_remote(self):
+        """Listen for the remote's wake button while the PC is on."""
+        while True:
+            try:
+                remote = load_config()["controller"]["remote"]
+                nodes = remote_nodes(remote["id"]) if remote.get("key") else []
+                if not nodes:
+                    time.sleep(2)
+                    continue
+                # reopened every few seconds, so a changed setting or a replugged receiver is picked up
+                if read_keys(nodes, 5, lambda code: code == remote["key"]) is not None:
+                    threading.Thread(target=self.guide_pressed, args=(remote["name"], "Remote wake button"), daemon=True).start()
+            except Exception as e:  # never let this thread die
+                log.debug("remote watcher: %s", e)
+                time.sleep(2)
+
     def watch_helper(self):
         """The spoof helper rewrites a small file at each Guide press. Models that Steam reads directly have no other sign."""
         def stamp():
@@ -2037,6 +2192,15 @@ class Watcher(threading.Thread):
 
     def _handle_resume(self, targets, settle_seconds):
         """Poll for a reconnected controller after resume so we trigger immediately instead of waiting a fixed delay."""
+        # The press that wakes the PC usually never arrives as a key, so ask which device signalled the wake.
+        remote, before, after = load_config()["controller"]["remote"], self._wake_before, wake_sources()
+        if before:
+            log.info("Wake signals while asleep from: %s",
+                     ", ".join(sorted(n for n in after if after[n] > before.get(n, 0))) or "nothing")
+        if remote and before and remote_woke(remote["id"], before, after):
+            self.last_resume = {"time": time.strftime("%H:%M:%S"), "connected": [remote["name"]]}
+            self.trigger("Woken by the remote")
+            return
         end = time.monotonic() + settle_seconds
         up = []
         while True:
@@ -2129,7 +2293,7 @@ class Watcher(threading.Thread):
                     self._take_inhibit()
                 cfg = load_config()
                 targets = controller_names(cfg)
-                if not targets:
+                if not targets and not cfg["controller"]["remote"]:
                     continue
                 if mac == "resume":
                     threading.Thread(target=self._handle_resume,
@@ -2902,6 +3066,7 @@ GET_ROUTES = {
     "/api/ha/sources": lambda b, e: ha_sources(load_config(), e),
     "/api/checks": api_checks,
     "/api/controllers": api_controllers,
+    "/api/remote": lambda b, e: remote_status(load_config()),
     "/api/glyphs": api_glyphs,
     "/api/look": api_look,
     "/api/custom": lambda _b, key: custom_state(str(key)),
@@ -2915,6 +3080,7 @@ GET_ROUTES = {
 }
 LOCAL_ONLY = {"/api/web", "/api/uninstall"}
 POST_ROUTES = {
+    "/api/remote/learn": lambda b, e: learn_remote(str(b.get("id", "")).lower()),
     "/api/web": api_web,
     "/api/config": api_save,
     "/api/restore": api_restore,
@@ -3003,6 +3169,7 @@ def main():
         threading.Thread(target=Handler.watcher.watch_buttons, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_usb, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_helper, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_remote, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_glyphs, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_drawings, daemon=True).start()
     log.info("GUI at %s", url)

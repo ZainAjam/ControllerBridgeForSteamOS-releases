@@ -10,6 +10,7 @@ Controller Bridge is for anyone who plays on a SteamOS PC in the living room, es
 
 - **One button to start.** When your controller connects, your TV turns on and switches to the PC's HDMI input. Where your hardware allows it, the PC wakes from sleep too.
 - **No TV remote.** Press the Steam/Guide button to jump back to the PC's input. Set a volume for when the TV switches to the PC *(new, not yet tried on a real TV)*.
+- **Or use your remote.** A USB remote or keyboard with its own receiver can wake the PC and switch the TV to it, with a button you choose while the PC is on *(new, not yet tried on a real sleep and wake)*.
 - **Everything off together.** When the PC goes to sleep, the TV can turn off, as long as it's still showing the PC.
 - **Direct to your Samsung TV.** No Home Assistant, SmartThings account or subscription needed. Prefer Home Assistant? That works too.
 
@@ -75,7 +76,7 @@ Then open **Controller Bridge for SteamOS** from the application menu and follow
 **What has and hasn't been tested**
 
 - Developed on one SteamOS mini PC with a 2024 Samsung TV. Other hardware may behave differently.
-- Battery, lights, rumble strength, keyboard actions, gyro and the volume setting haven't been tried on real hardware. Many of the controller models have only been tested in simulation.
+- Battery, lights, rumble strength, keyboard actions, gyro, the volume setting and waking with a remote haven't been tried on real hardware. Many of the controller models have only been tested in simulation.
 - A controller can only pass on what it sends: some modes leave out vibration, gyro or extra buttons.
 - Whether your PC can wake from a controller depends on its hardware.
 - Samsung doesn't document its IP Remote interface, so a TV update could change it. A Steam update could stop the drawings appearing.
