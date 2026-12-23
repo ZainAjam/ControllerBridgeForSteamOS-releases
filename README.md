@@ -16,6 +16,20 @@ Controller Bridge is for anyone who plays on a SteamOS PC in the living room, es
 
 ![The TV page](images/tv.png)
 
+## Will it work with my TV?
+
+**What the app uses:** to switch HDMI inputs it uses Samsung's **IP Remote** feature (Samsung also calls it **IP Control**), which accepts commands over your home network. It does **not** use HDMI-CEC (Anynet+), infrared or SmartThings.
+
+**Check your TV before installing:**
+
+1. It's a Samsung TV.
+2. Its menus have an **IP Remote** switch, usually under **Settings > Connection > Network > Expert Settings** (names vary by model year). Turn it on.
+3. The TV and the PC are on the same home network.
+
+If all three are true, your TV is a candidate. The real check comes after installing: pair with the TV (choose **Allow** on its screen), pick HDMI1 to HDMI4 and press **Test: switch input**. So far only a **2024 Samsung QN90D** has been tested.
+
+**No IP Remote, or another brand?** The app can work through [Home Assistant](https://www.home-assistant.io/) instead, if Home Assistant can change your TV's input.
+
 ## Make any controller feel native
 
 Your controller has back buttons, gyro or rumble. Steam should know about them.
