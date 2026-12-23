@@ -12,11 +12,11 @@ The TV is controlled directly (Samsung, using its **IP Remote** setting) or thro
 On the PC, in Desktop Mode, open a terminal and run:
 
 ```bash
-git clone https://github.com/ZainAjam/ConnectAndSwitchForSteamOS-releases.git
+git clone https://github.com/ZainAjam/ControllerBridgeForSteamOS-releases.git
 ```
 
 ```bash
-cd ConnectAndSwitchForSteamOS-releases
+cd ControllerBridgeForSteamOS-releases
 ```
 
 1. Read through the files if you like.
