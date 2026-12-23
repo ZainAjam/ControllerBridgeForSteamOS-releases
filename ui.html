@@ -263,6 +263,12 @@
       <option value="ha">Through Home Assistant</option>
     </select>
     <div id="direct-box">
+      <details style="margin-top:8px" open><summary>Will it work with my TV?</summary>
+        <p class="hint">The app switches HDMI inputs with Samsung's <b>IP Remote</b> feature (Samsung also calls it <b>IP Control</b>): commands sent over your home network. It does not use HDMI-CEC (Anynet+), infrared or SmartThings.</p>
+        <p class="hint"><b>Your TV is a candidate if</b> it is a Samsung TV with an <b>IP Remote</b> switch in its menus, usually under Settings &gt; Connection &gt; Network &gt; Expert Settings. The TV and this PC must be on the same network.</p>
+        <p class="hint"><b>To find out for sure,</b> turn IP Remote on, pair below, choose an HDMI input and press <b>Test: switch input</b>. Only a 2024 Samsung QN90D has been tested.</p>
+        <p class="hint">No IP Remote switch, or not a Samsung TV? Choose <b>Through Home Assistant</b> above. That works if Home Assistant can change your TV's input.</p>
+      </details>
       <label for="samsung_ip">TV's IP address</label>
       <div class="row"><input id="samsung_ip" placeholder="192.168.1.50" autocomplete="off"><button class="fit" id="tv-pair">Pair with TV</button></div>
       <div class="msg" id="pair-msg"></div>
@@ -543,7 +549,7 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
 <script>
 const $ = id => document.getElementById(id);
 
-const UI_VERSION = '61';
+const UI_VERSION = '62';
 const FIELDS = {
   adapter:['controller','adapter'],
   ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],

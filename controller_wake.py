@@ -46,7 +46,7 @@ CONFIG_PATH = Path(os.environ.get(
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "61"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "62"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
     "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5,
