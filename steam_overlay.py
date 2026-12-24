@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import struct
+import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,7 +22,7 @@ PORT = int(os.environ.get("CONTROLLER_WAKE_CEF_PORT", "8080"))
 OWN_PAGES = ("https://steamloopback.host", "about:blank")  # Steam's own interface, never web pages shown inside it
 
 SCRIPT = r"""(()=>{
-const V=__V__,CHOICE=__CHOICE__,SVG=__SVG__,DRAW={__DRAW__},W=window,NS='http://www.w3.org/2000/svg',LIT='#1a9fff';
+const V=__V__,CHOICE=__CHOICE__,PLACES=__PLACES__,SVG=__SVG__,DRAW={__DRAW__},W=window,NS='http://www.w3.org/2000/svg',LIT='#1a9fff';
 if(W.__cwDraw){if(W.__cwDraw.v===V)return'same';W.__cwDraw.stop()}
 if(!Object.keys(CHOICE).length){delete W.__cwDraw;return'off'}
 const live=new Map();
@@ -52,6 +53,12 @@ const activeController=()=>{const s=(W.opener&&W.opener.SteamUIStore)||W.SteamUI
 const reader=f=>{let a,b,now=f.memoizedProps;return()=>{const x=f.memoizedProps,y=f.alternate&&f.alternate.memoizedProps;
  if(x!==a){if(a!==undefined)now=x;a=x}if(y!==b){if(b!==undefined&&y)now=y;b=y||null}return now}};
 const RENAMED={Select:'bViewButton',Start:'bOptionsButton',Guide:'bSteamButton',Capture:'bQuickAccessButton',South:'bButtonSouth',East:'bButtonEast',West:'bButtonWest',North:'bButtonNorth'};
+// Buttons linked by hand light when the real button is held, whatever it sends. The app says which that is (hold).
+const HELD={},ALL=WATCH.concat('x1','x2','x3','x4','x5');
+function placed(st,spots,held){const out={};
+ for(const k of WATCH)out[k]=st[k];
+ for(const k of held.dark.concat(spots))out[k]=false;
+ for(const k of held.lit)out[k]=true;return out}
 function fromDevice(p){const st={LeftJoystickX:p.leftJoystickX*32768,LeftJoystickY:-p.leftJoystickY*32768,RightJoystickX:p.rightJoystickX*32768,RightJoystickY:-p.rightJoystickY*32768};
  for(const k in p)if(k.startsWith('highlight')){const n=k.slice(9);st[RENAMED[n]||'b'+n]=p[k]}return st}
 const heading=doc=>(/([^\s:]+)\s*\(0x[0-9a-f]{4},\s*0x[0-9a-f]{4}\)/i.exec(doc.body.innerText||'')||[])[1];
@@ -73,13 +80,14 @@ const stock=()=>(W.opener&&W.opener.__cwStock)||W.__cwStock;
 const clear=s=>{s.root&&s.root.end();s.root=null;s.ours&&s.ours.remove();s.ours=null;s.seen=''};
 const drop=(svg,s)=>{clear(s);svg.style.display=s.display;if(s.visibility!==undefined){svg.style.visibility=s.visibility;s.visibility=undefined}};
 function paint(svg,s){
- const p=s.read();let key,st;
+ const p=s.read();let key,st,serial;
  if(s.launch||s.summary){const c=s.serial?{strSerialNumber:s.serial}:activeController();key=c&&CHOICE[c.strSerialNumber];st={}}
- else if(s.device){key=CHOICE[s.serial];st=fromDevice(p)}
- else{key=p.eFlow===2&&CHOICE[p.controller.strSerialNumber];st=p.controllerSupportFlowState||{}}
+ else if(s.device){serial=s.serial;key=CHOICE[serial];st=fromDevice(p)}
+ else{serial=p.eFlow===2&&p.controller.strSerialNumber;key=serial&&CHOICE[serial];st=p.controllerSupportFlowState||{}}
+ const P=PLACES[serial];if(P)st=placed(st,P,HELD[serial]||{lit:[],dark:[]});
  const theirs=key&&key.startsWith('steam:')?key.slice(6):'',S=theirs&&stock();
  if(!key||!(theirs?S&&S.has&&S.has(theirs):DRAW[key]||SVG[key]))return drop(svg,s);
- const seen=key+WATCH.map(k=>st[k]).join();
+ const seen=key+ALL.map(k=>st[k]).join();
  if(seen===s.seen&&s.ours&&s.ours.isConnected)return;
  const cls=s.launch||s.summary?'':svg.getAttribute('class')||'',doc=svg.ownerDocument;
  if(theirs){
@@ -146,14 +154,15 @@ watcher.observe(document.documentElement,{childList:true,subtree:true});
 // a screen can also be shown by restyling what's already there
 const shown=new W.MutationObserver(()=>{if(summaries())tick()});
 shown.observe(document.documentElement,{attributes:true,attributeFilter:['class','style'],subtree:true});
-W.__cwDraw={v:V,stop(){watcher.disconnect();shown.disconnect();for(const[el,w]of waiting)unhide(el,w);waiting.clear();timers.forEach(clearInterval);for(const[svg,s]of live)drop(svg,s);live.clear();delete W.__cwDraw}};
+W.__cwDraw={v:V,hold(serial,lit,dark){HELD[serial]={lit,dark};tick();return live.size},stop(){watcher.disconnect();shown.disconnect();for(const[el,w]of waiting)unhide(el,w);waiting.clear();timers.forEach(clearInterval);for(const[svg,s]of live)drop(svg,s);live.clear();delete W.__cwDraw}};
 return'on'})()"""
 
 
-def script(choices, pictures):
+def script(choices, pictures, places=None):
     """choices: {serial: drawing}; pictures: {drawing: SVG text} for the user's own."""
     ours = [k for k in sorted(set(choices.values())) if k in steam_art.CUSTOM]
     body = SCRIPT.replace("__CHOICE__", json.dumps(choices, sort_keys=True)) \
+        .replace("__PLACES__", json.dumps(places or {}, sort_keys=True)) \
         .replace("__SVG__", json.dumps({k: v for k, v in sorted(pictures.items()) if k in choices.values()})) \
         .replace("__DRAW__", ",".join(f"{json.dumps(k)}:({steam_art.script(k, 'f')})" for k in ours))
     return body.replace("__V__", json.dumps(hashlib.sha256(body.encode()).hexdigest()[:16]))
@@ -237,12 +246,29 @@ def stock_pictures(spec):
         return {}
 
 
-def apply(choices, pictures, spec=None):
+_seen_pages = [0.0, []]
+
+
+def hold(serial, lit, dark):
+    """Tell the drawings which linked buttons are held. Returns how many drawings are on screen."""
+    if time.monotonic() - _seen_pages[0] > 2:
+        _seen_pages[:] = time.monotonic(), pages() or []
+    code = f"window.__cwDraw&&window.__cwDraw.hold?window.__cwDraw.hold({json.dumps(serial)},{json.dumps(lit)},{json.dumps(dark)}):0"
+    shown = 0
+    for p in _seen_pages[1]:
+        try:
+            shown += evaluate(p["webSocketDebuggerUrl"], code, 2) or 0
+        except (OSError, ValueError):
+            _seen_pages[0] = 0.0
+    return shown
+
+
+def apply(choices, pictures, spec=None, places=None):
     """Put the drawings into Steam (or, with no choices, take them out). False if Steam can't be reached."""
     found = pages()
     if found is None:
         return False
-    code = script(choices, pictures)
+    code = script(choices, pictures, places)
     main = main_page(found)
     if spec and main and any(k.startswith(steam_stock.PREFIX) for k in choices.values()):
         try:

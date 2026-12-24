@@ -97,6 +97,24 @@
   button.danger { background:#5a2328; border-color:#7a3036; } button.danger:hover { background:#7a3036; }
   .res { padding:6px 0; font-size:14px; } .res.ok b { color:var(--ok); } .res.bad b { color:var(--bad); }
   @media (max-width:560px) { .grid { grid-template-columns:1fr; } }
+  #custom-drawing { background:#171a21; border-radius:8px; padding:6px; margin-bottom:10px; } #custom-drawing svg { display:block; width:100%; height:auto; max-height:36vh; }
+  #custom-drawing svg * { pointer-events:none; }   /* a tap on a button's label counts for the button */
+  #custom-drawing [data-spot] { cursor:pointer; pointer-events:all; } #custom-drawing [data-spot].placed { stroke:var(--warn); }
+  #custom-drawing [data-spot].chosen { fill:#1a9fff; } #custom-drawing [data-spot].down { fill:var(--ok); }
+  #custom-drawing [data-spot].ask { fill:var(--warn); animation:ask 0.8s ease-in-out infinite alternate; } @keyframes ask { to { opacity:0.35; } }
+  #wiz { background:#1f2b42; border:1px solid var(--warn); border-radius:8px; padding:10px; margin-bottom:8px; } #wiz-ask { margin:0 0 6px; font-size:17px; font-weight:600; }
+  #wiz-start { margin-bottom:10px; }
+  .seqbox { border:1px solid #3a3d46; border-radius:8px; padding:10px; margin-bottom:10px; } .seqbox label { display:flex; gap:8px; align-items:center; margin:0; font-weight:600; } .seqbox input { width:auto; } .seqbox .hint { margin:6px 0 0; } .seqbox[hidden] { display:none; }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; } .flow > div { flex:1 1 150px; background:#1f2b42; border:1px solid var(--accent); border-radius:10px; padding:10px; font-size:13px; }
+  .flow b { display:block; font-size:14px; margin-bottom:4px; } .flow > i { align-self:center; font-style:normal; color:var(--accent); }
+  #combos h3 { margin:18px 0 4px; } .combos { display:grid; gap:6px; }
+  .combos > div { display:grid; grid-template-columns:minmax(0,1.2fr) auto minmax(0,1fr); gap:8px; align-items:center; background:#171a21; border-radius:8px; padding:6px 8px; }
+  .combos i { font-style:normal; color:var(--accent); } .keys { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  kbd { display:inline-block; min-width:1.6em; text-align:center; background:#2b2d33; border:1px solid #8b929a; border-bottom-width:3px; border-radius:6px; padding:1px 7px; font:600 13px/1.6 system-ui, sans-serif; white-space:nowrap; }
+  .to { display:inline-block; background:var(--accent); color:#fff; border-radius:999px; padding:3px 10px; font-size:13px; font-weight:600; }
+  .to.yours { background:none; border:1px dashed var(--warn); color:var(--warn); } .legend { font-size:13px; line-height:2; }
+  .combo { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:6px; } .combo[hidden] { display:none; } .combo span { flex:1 1 100%; font-weight:600; } .combo select { flex:1; }
+  #custom-rows .as.chosen { outline:2px solid #1a9fff; outline-offset:2px; border-radius:6px; } #custom-rows label { cursor:pointer; }
   button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   #nav { display:none; }
   /* Tablets, monitors and TVs: a side menu and one page at a time. Phones (narrow or short) keep the single list. */
@@ -246,6 +264,12 @@
     <label for="remote-dev">Remote</label>
     <div class="row"><select id="remote-dev"></select><button class="fit primary" id="remote-add">Add remote</button><button class="fit" id="remote-learn">Set wake button</button><button class="fit" id="remote-remove" style="display:none">Remove</button></div>
     <div class="msg" id="remote-msg" role="status"></div>
+  </section>
+
+  <section data-page="controllers" class="card">
+    <h2>Extra buttons</h2>
+    <p class="hint" style="margin-top:0">Give your controller’s extra buttons a keyboard combination or a macro in the maker’s software, and this app turns it into a button for Steam.</p>
+    <button type="button" data-combos>See what each combination does</button>
   </section>
 
   <section data-page="controllers" class="card">
@@ -498,16 +522,39 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
   </div>
 </dialog>
 
+<dialog id="combos" aria-labelledby="combos-title">
+  <div class="dlg">
+    <header><h2 id="combos-title">What your combinations become</h2></header>
+    <div class="body">
+      <div class="flow" aria-label="The maker’s software sets the combination, this app reads it, Steam gets a button">
+        <div><b>1. Maker’s software</b>You give a button a combination and save it to the controller</div><i aria-hidden="true">➜</i>
+        <div><b>2. This app</b>Catches it, so Steam never sees the separate keys or buttons</div><i aria-hidden="true">➜</i>
+        <div><b>3. Steam</b>Gets one button, or the action you chose</div>
+      </div>
+      <h3>⌨ Keyboard combinations</h3>
+      <p class="hint">Hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + a number from the top row. Read from GameSir pads, and any pad set to Generic controller, on its own dongle or cable.</p>
+      <div class="combos" id="combos-keys"></div>
+      <h3>🎮 Button macros</h3>
+      <p class="hint">For software that only records the pad’s own buttons: <kbd>LB</kbd> + <kbd>RB</kbd> + one more, all pressed at the same moment. Any pad shown to Steam as another model. If your software can only press them one after another, turn that on for the controller under “Detect buttons…”.</p>
+      <div class="combos" id="combos-pad"></div>
+      <p class="legend"><span class="to">Ready to use</span> works without any setup. <span class="to yours">You choose</span> does nothing until you pick an action under “Set up buttons…”.</p>
+      <p class="hint">Any of them can be given another action there. A model without that button (Xbox 360 has no L4, for example) ignores it. Nothing here applies to a controller left as “Itself”.</p>
+    </div>
+    <footer><div class="msg"></div><button type="button" class="primary" id="combos-close">Close</button></footer>
+  </div>
+</dialog>
+
 <dialog id="custom" aria-labelledby="custom-title">
   <div class="dlg">
     <header>
       <h2 id="custom-title">Set up buttons</h2>
-      <p class="hint">Press each button on the controller once, then choose what Steam should see it as. Sticks and analog triggers already work. Steam receives the presses too, so use a phone, or leave Steam on a screen where that does no harm.</p>
+      <p class="hint" id="custom-hint"></p>
     </header>
-    <div class="body"><div class="outside">GameSir pads: their extra buttons send nothing until you give them a key combination. In the <b>GameSir Connect</b> app, set each one to Ctrl+Alt+1 to 6 (or a combination of your own) and save it to the controller. 8BitDo pads: if a button does nothing, switch the controller to another mode.</div><div id="custom-rows"></div></div>
+    <div class="body"><div class="outside" id="custom-outside">GameSir pads: their extra buttons send nothing until you give them a key combination. In the <b>GameSir Connect</b> app, set each one to Ctrl+Alt+1 to 9 or 0 (or a combination of your own) and save it to the controller, then press it here. 8BitDo pads: if a button does nothing, switch the controller to another mode. Software that can only record macros of the pad’s own buttons: give the button <b>LB + RB</b> plus D-pad Left (L4), Right (R4), Up (L5), Down (R5), L3 or R3, pressed together. <button type="button" data-combos>See the chart</button></div><div class="as" id="custom-pickrow"><label for="custom-pick">Drawing of your controller</label><select id="custom-pick"></select></div><div id="custom-wizard" hidden><button type="button" class="primary" id="wiz-start">Match my buttons (step by step)</button><div id="wiz" hidden><p id="wiz-ask" role="status"></p><p class="hint" id="wiz-note"></p><div class="row"><button type="button" id="wiz-back">Back</button><button type="button" id="wiz-skip">Skip: I don’t have it</button><button type="button" id="wiz-stop">Stop</button></div></div></div><div id="custom-art" hidden><p class="hint" id="custom-arthint">To change one by hand, press a button, then tap where it is on the drawing. Tap it again to undo. Blue is the chosen button’s place; green is what you’re pressing.</p><div id="custom-drawing"></div></div><p class="hint" id="custom-nodraw" hidden>Pick a drawing above to match your buttons to it.</p><div id="custom-seqbox" class="seqbox" hidden><label><input type="checkbox" id="custom-seq"> My macro presses its buttons one after another</label><p class="hint">Turn this on only if a macro shows up here as separate buttons. LB, then RB, then D-pad or stick click, in quick succession, then count as one button.</p><p class="hint"><b>What it costs, on this controller only:</b> LB and RB reach games about 0.07 seconds later (a quick tap, about 0.1), which you may notice in shooters and fighting games. Tapping the three that fast by hand would set it off too, though that is hard to do. Changing this asks for your password on the PC’s desktop.</p></div><div id="custom-none" hidden><p>No buttons have been detected on this controller yet.</p><button type="button" class="primary" id="custom-godetect">Detect buttons…</button></div><div id="custom-rows"></div></div>
     <footer>
       <div class="msg" id="custom-msg" role="status"></div>
       <button id="custom-close">Close</button>
+      <button id="custom-next">Save and set up actions</button>
       <button class="primary" id="custom-save">Save</button>
     </footer>
   </div>
@@ -549,7 +596,7 @@ sudo rm -f /etc/udev/rules.d/90-bluetooth-wake.rules</pre></div>
 <script>
 const $ = id => document.getElementById(id);
 
-const UI_VERSION = '62';
+const UI_VERSION = '76';
 const FIELDS = {
   adapter:['controller','adapter'],
   ha_url:['home_assistant','url'], ha_token:['home_assistant','token'],
@@ -791,7 +838,9 @@ function renderControllers() {
       };
       shown = setting(lab, 'The controller model Steam thinks this is. It decides the buttons and features Steam offers.', sel, go);
       const how = shown.querySelector('.how');
-      if (cur === 'generic') {
+      if (cur) {
+        const find = el('button', '', 'Detect buttons…');
+        find.onclick = () => listBusy(find, () => openCustom(c.key, 'detect')); how.append(find);
         const set = el('button', '', 'Set up buttons…');
         set.onclick = () => listBusy(set, () => openCustom(c.key)); how.append(set);
       }
@@ -908,7 +957,8 @@ function renderGuide() {
     });
     row.append(sel, go);
     body.replaceChildren(text('Choose the controller model Steam should think this is, then press Apply. Keep “Itself” if Steam already gets its buttons right.'), row);
-    if (cur === 'generic') {
+    if (cur) {
+      const find = el('button', '', 'Detect buttons…'); find.onclick = () => msgBusy(find, guideMsg, () => openCustom(c.key, 'detect')); body.append(find);
       const set = el('button', '', 'Set up buttons…'); set.onclick = () => msgBusy(set, guideMsg, () => openCustom(c.key)); body.append(set);
     }
   } else {
@@ -1257,40 +1307,214 @@ const TARGETS = [['a', 'A (bottom)'], ['b', 'B (right)'], ['x', 'X (left)'], ['y
   ['l4', 'L4 (back)'], ['r4', 'R4 (back)'], ['l5', 'L5 (back)'], ['r5', 'R5 (back)'], ['l3', 'Left stick click'], ['r3', 'Right stick click'],
   ['up', 'D-pad up'], ['down', 'D-pad down'], ['left', 'D-pad left'], ['right', 'D-pad right'],
   ['key-screenshot', 'Screenshot (types F12)'], ['key-overlay', 'Steam overlay (types Shift+Tab)'], ['key-esc', 'Esc key'],
-  ['key-f13', 'F13 key'], ['mute', 'Mute (Generic controller can’t pass it)'], ['', 'Nothing']];
+  ['key-f13', 'F13 key'], ['combo', 'Keyboard keys or mouse buttons…'], ['quickaccess', 'Steam Quick Access menu'], ['mute', 'Mute'], ['', 'Nothing']];
 const KEYS = {29: 'Ctrl', 42: 'Shift', 56: 'Alt', 125: 'Win', 1: 'Esc', 14: 'Backspace', 15: 'Tab', 28: 'Enter', 57: 'Space', 11: '0'};
 [...'123456789'].forEach((c, i) => KEYS[2 + i] = c);
 [['QWERTYUIOP', 16], ['ASDFGHJKL', 30], ['ZXCVBNM', 44]].forEach(([row, at]) => [...row].forEach((c, i) => KEYS[at + i] = c));
 [59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88].forEach((k, i) => KEYS[k] = 'F' + (i + 1));
 for (let i = 0; i < 12; i++) KEYS[183 + i] = 'F' + (13 + i);
+// what a button can be set to type or click: Linux key and button numbers
+const COMBO_GROUPS = [['Modifiers', [[29, 'Ctrl'], [42, 'Shift'], [56, 'Alt'], [125, 'Win / Super'], [100, 'AltGr']]],
+  ['Mouse', [[272, 'Left click'], [273, 'Right click'], [274, 'Middle click'], [275, 'Mouse back'], [276, 'Mouse forward']]],
+  ['Letters', [['QWERTYUIOP', 16], ['ASDFGHJKL', 30], ['ZXCVBNM', 44]].flatMap(([row, at]) => [...row].map((c, i) => [at + i, c])).sort((a, b) => a[1] < b[1] ? -1 : 1)],
+  ['Numbers', [...'1234567890'].map((c, i) => [2 + i, c])],
+  ['Function keys', [59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194].map((k, i) => [k, 'F' + (i + 1)])],
+  ['Editing and arrows', [[28, 'Enter'], [57, 'Space'], [15, 'Tab'], [1, 'Esc'], [14, 'Backspace'], [111, 'Delete'], [110, 'Insert'], [102, 'Home key'], [107, 'End'],
+    [104, 'Page Up'], [109, 'Page Down'], [103, 'Arrow Up'], [108, 'Arrow Down'], [105, 'Arrow Left'], [106, 'Arrow Right'], [99, 'Print Screen'], [58, 'Caps Lock']]],
+  ['Symbols', [[12, '-'], [13, '='], [26, '['], [27, ']'], [39, ';'], [40, "'"], [41, '`'], [43, '\\'], [51, ','], [52, '.'], [53, '/']]],
+  ['Media', [[164, 'Play / Pause'], [163, 'Next track'], [165, 'Previous track'], [115, 'Volume up'], [114, 'Volume down'], [113, 'Mute sound']]]];
+const COMBO_NAMES = Object.fromEntries(COMBO_GROUPS.flatMap(g => g[1]));
+const isCombo = job => job === 'combo' || job.startsWith('keys:');
+const comboCodes = job => job.startsWith('keys:') ? job.slice(5).split('.').map(Number) : [];
 let custom = null, customTimer = 0;
 const customMsg = (text, kind) => { const m = $('custom-msg'); m.textContent = text; m.className = 'msg ' + (kind || ''); };
 const sends = (id, name) => {
   const known = (TARGETS.find(t => t[0] === name) || [])[1];
+  if (id.startsWith('chord-')) return 'LB + RB + ' + ({left: 'D-pad Left', right: 'D-pad Right', up: 'D-pad Up', down: 'D-pad Down', l3: 'L3', r3: 'R3'})[id.slice(6)];
+  if (id === 'kb-29.56.6') return 'Capture';   // what Ctrl+Alt+5 is on a GameSir pad
   if (id.startsWith('kb-')) return 'Keys ' + id.slice(3).split('.').map(k => KEYS[k] || '#' + k).join('+');
   return name ? 'Sends ' + known : 'Extra button ' + id.slice(1);
 };
 function customRow(id, name) {
+  if (custom.buttons && !custom.buttons.includes(name)) name = '';   // a usual job this model lacks is no job
   let row = custom.rows[id];
-  if (row) return row;
+  if (row) {
+    if (name && row.dataset.name !== name) {   // listed from what was saved, and now pressed: this is what it really does
+      row.dataset.name = name;
+      if (!(id in custom.assign)) row.querySelector('select').value = name;
+    }
+    return row;
+  }
   row = custom.rows[id] = el('div', 'as'); row.dataset.name = name;
   const sel = el('select'); sel.id = 'in-' + id; const lab = el('label', '', sends(id, name)); lab.htmlFor = sel.id;
-  sel.append(...TARGETS.map(t => opt(t[0], t[1]))); sel.value = id in custom.assign ? custom.assign[id] : name;
-  sel.onchange = () => { custom.assign[id] = sel.value; if (sel.value === name) delete custom.assign[id]; customMsg('Not saved yet.'); };
-  row.append(lab, sel); $('custom-rows').append(row);
+  const now = id in custom.assign ? custom.assign[id] : name;
+  // only what the chosen model can receive, plus whatever this button already does
+  const can = t => !custom.buttons || !t || t.startsWith('key-') || t === 'quickaccess' || custom.buttons.includes(t);
+  const can2 = t => t === 'combo' || can(t);
+  sel.append(...TARGETS.filter(t => can2(t[0]) || t[0] === now).map(t => opt(t[0], can2(t[0]) ? t[1] : t[1] + ' (this model can’t pass it)')));
+  sel.value = isCombo(now) ? 'combo' : now; row.dataset.id = id;
+  // the keys and mouse buttons held together, built up one at a time
+  const box = el('div', 'combo'), said = el('span'), add = el('select'), clear = el('button', '', 'Clear');
+  add.setAttribute('aria-label', 'Add a key or mouse button'); clear.type = 'button';
+  add.append(opt('', 'Add a key or mouse button…'), ...COMBO_GROUPS.map(([label, keys]) => {
+    const g = el('optgroup'); g.label = label; g.append(...keys.map(([code, text]) => opt(String(code), text))); return g;
+  }));
+  const show = () => {
+    const job = id in custom.assign ? custom.assign[id] : name, codes = comboCodes(job);
+    box.hidden = custom.mode !== 'actions' || sel.value !== 'combo';
+    said.textContent = codes.length ? codes.map(c => COMBO_NAMES[c] || '#' + c).join(' + ') : 'Nothing chosen yet';
+    add.disabled = codes.length >= 6;
+  };
+  const setCombo = codes => { custom.assign[id] = codes.length ? 'keys:' + codes.join('.') : ''; custom.chosen = id; show(); drawPlaces(); customMsg('Not saved yet.'); };
+  add.onchange = () => {
+    const codes = comboCodes(custom.assign[id] || ''), code = Number(add.value); add.value = '';
+    if (code && !codes.includes(code)) setCombo([...codes, code]);
+  };
+  clear.onclick = () => setCombo([]);
+  box.append(said, add, clear);
+  sel.onchange = () => {
+    custom.assign[id] = sel.value === 'combo' ? '' : sel.value; if (custom.assign[id] === name && sel.value !== 'combo') delete custom.assign[id];
+    custom.chosen = id; show(); drawPlaces(); customMsg(sel.value === 'combo' ? 'Now add the keys or mouse buttons.' : 'Not saved yet.');
+  };
+  lab.onclick = e => { e.preventDefault(); custom.chosen = id; drawPlaces(); };
+  const drop = el('button', '', 'Remove'); drop.type = 'button';
+  drop.onclick = () => {
+    row.remove(); delete custom.rows[id]; delete custom.assign[id]; link(custom.places && Object.keys(custom.places).find(s => custom.places[s] === id), '');
+    if (custom.chosen === id) custom.chosen = '';
+    drawPlaces(); customMsg('Not saved yet.');
+  };
+  sel.hidden = custom.mode !== 'actions'; drop.hidden = custom.mode !== 'detect';
+  row.append(lab, sel, box, drop); $('custom-rows').append(row); show();
   return row;
 }
-function customUpdate(s) {
-  for (const [id, name] of Object.entries(s.active)) customRow(id, name);
-  for (const [id, row] of Object.entries(custom.rows)) row.querySelector('label').style.color = id in s.active ? 'var(--ok)' : '';
+const jobOf = id => id in custom.assign ? custom.assign[id] : custom.rows[id] ? custom.rows[id].dataset.name : '';
+const LIGHTS = {a: 'bButtonSouth', b: 'bButtonEast', x: 'bButtonWest', y: 'bButtonNorth', lb: 'bLeftBumper', rb: 'bRightBumper',
+  l2: 'bLeftTrigger', r2: 'bRightTrigger', back: 'bViewButton', start: 'bOptionsButton', guide: 'bSteamButton', misc: 'bQuickAccessButton',
+  l4: 'bL4', r4: 'bR4', l5: 'bL5', r5: 'bR5', up: 'bDPadUp', down: 'bDPadDown', left: 'bDPadLeft', right: 'bDPadRight', l3: 'bLeftStick', r3: 'bRightStick'};
+const spotOf = id => {   // where a button is on the drawing: where it was linked, else where its job normally lights
+  const link = Object.entries(custom.places).find(p => p[1] === id);
+  if (link) return link[0];
+  const usual = LIGHTS[jobOf(id)];
+  return usual && !(usual in custom.places) ? usual : '';
+};
+function drawPlaces() {
+  const chosen = custom.chosen && !custom.wiz ? spotOf(custom.chosen) : '';
+  const down = new Set(Object.keys(custom.active).map(spotOf));
+  for (const n of $('custom-drawing').querySelectorAll('[data-spot]')) {
+    const spot = n.dataset.spot;
+    n.classList.toggle('placed', spot in custom.places); n.classList.toggle('chosen', spot === chosen); n.classList.toggle('down', down.has(spot));
+  }
+  for (const [id, row] of Object.entries(custom.rows)) {
+    const link = Object.entries(custom.places).find(p => p[1] === id);
+    row.querySelector('label').textContent = sends(id, row.dataset.name) + (link ? ' · on the drawing: ' + SPOT_NAMES[link[0]] : '');
+    row.classList.toggle('chosen', id === custom.chosen);
+  }
 }
-async function openCustom(key) {
+function link(spot, id) {   // one button per place, one place per button
+  for (const [s, i] of Object.entries(custom.places)) if (i === id || s === spot) delete custom.places[s];
+  if (id) custom.places[spot] = id;
+}
+function place(spot) {
+  if (custom.mode !== 'detect') return;
+  if (!custom.chosen) return customMsg('First press the button on your controller, or tap its name below.');
+  link(spot, custom.places[spot] === custom.chosen ? '' : custom.chosen);
+  drawPlaces(); customMsg('Not saved yet.');
+}
+$('custom-drawing').onclick = e => { const n = e.target.closest('[data-spot]'); if (n) place(n.dataset.spot); };
+// ---- the wizard: light one button on the drawing at a time and take whatever is pressed
+const SPOT_NAMES = {bButtonSouth: 'A (bottom)', bButtonEast: 'B (right)', bButtonWest: 'X (left)', bButtonNorth: 'Y (top)',
+  bDPadUp: 'D-pad up', bDPadDown: 'D-pad down', bDPadLeft: 'D-pad left', bDPadRight: 'D-pad right', bLeftBumper: 'left bumper',
+  bRightBumper: 'right bumper', bLeftTrigger: 'left trigger', bRightTrigger: 'right trigger', bViewButton: 'View / Select',
+  bOptionsButton: 'Menu / Start', bSteamButton: 'Home', bQuickAccessButton: 'extra button', bLeftStick: 'left stick (click it in)',
+  bRightStick: 'right stick (click it in)', bL4: 'L4 button (at the top, press it downwards)', bR4: 'R4 button (at the top, press it downwards)', bL5: 'L5 button', bR5: 'R5 button',
+  x1: 'extra button', x2: 'extra button', x3: 'GAMESIR logo panel (press its face)', x4: 'extra button', x5: 'extra button'};
+const modifierOnly = id => id.startsWith('kb-') && id.slice(3).split('.').every(k => ['29', '42', '56', '125'].includes(k));
+function wizShow(note) {
+  const w = custom.wiz; if (!w) return;
+  const spot = w.spots[w.at];
+  for (const n of $('custom-drawing').querySelectorAll('[data-spot]')) n.classList.toggle('ask', n.dataset.spot === spot);
+  $('wiz-back').disabled = !w.at;
+  $('wiz-note').textContent = note || (w.at + 1) + ' of ' + w.spots.length + '. Press it and hold for a moment.';
+  if (spot) $('wiz-ask').textContent = 'Press the ' + SPOT_NAMES[spot] + ' that is flashing on the drawing';
+}
+function wizEnd(done) {
+  custom.wiz = null; $('wiz').hidden = true; $('wiz-start').hidden = false;
+  for (const n of $('custom-drawing').querySelectorAll('.ask')) n.classList.remove('ask');
+  drawPlaces(); customMsg(done ? 'All matched. Press Save.' : 'Stopped. Press Save to keep what you matched.');
+}
+function wizNext() { if (++custom.wiz.at >= custom.wiz.spots.length) return wizEnd(true); wizShow(); }
+function wizRemember() {
+  const w = custom.wiz;
+  w.history[w.at] = {places: {...custom.places}, used: {...w.used}};
+}
+// linking only says where a button is; what it does is chosen in the list below
+function wizTake(id) {
+  const w = custom.wiz, spot = w.spots[w.at];
+  if (w.used[id]) return wizShow('You already matched that one to the ' + SPOT_NAMES[w.used[id]] + '. Press a different button, or Skip.');
+  wizRemember(); link(spot, id); w.used[id] = spot; custom.chosen = id; drawPlaces(); wizNext();
+}
+$('wiz-start').onclick = () => {
+  const spots = [...new Set([...$('custom-drawing').querySelectorAll('[data-spot]')].map(n => n.dataset.spot))];
+  const order = Object.keys(SPOT_NAMES);   // the ones Steam has no name for come last, when it is known what is spare
+  custom.wiz = {spots: spots.sort((a, b) => order.indexOf(a) - order.indexOf(b)), at: 0, used: {}, history: []};
+  $('wiz').hidden = false; $('wiz-start').hidden = true; customMsg(''); wizShow();
+  $('custom-art').scrollIntoView({block: 'nearest'});
+};
+$('wiz-skip').onclick = () => { wizRemember(); link(custom.wiz.spots[custom.wiz.at], ''); drawPlaces(); wizNext(); };
+$('wiz-stop').onclick = () => wizEnd(false);
+$('wiz-back').onclick = () => {
+  const w = custom.wiz, was = w.history[--w.at];
+  custom.places = {...was.places}; w.used = {...was.used};
+  drawPlaces(); wizShow();
+};
+$('custom-pick').onchange = async e => {
+  const key = custom.key;
+  try { await saveDetected(); await api('/api/look', {key, name: custom.steamName, drawing: e.target.value}); await openCustom(key, 'detect'); }
+  catch (err) { customMsg(err.message, 'bad'); }
+};
+function customUpdate(s) {
+  for (const [id, name] of Object.entries(s.active)) {
+    if (modifierOnly(id) && !name) continue;   // Ctrl+Alt on the way to a combination isn't a button
+    if (custom.mode === 'detect' || custom.rows[id]) customRow(id, name);
+    else if (!(id in custom.active)) customMsg('That button hasn’t been detected yet. Add it with “Detect buttons…”.');
+  }
+  const pressed = Object.keys(s.active).filter(id => !(id in custom.active) && !(modifierOnly(id) && !s.active[id]));
+  if (pressed.length) custom.chosen = pressed[pressed.length - 1];
+  custom.active = s.active;
+  if (custom.wiz) for (const id of pressed) if (custom.wiz && !modifierOnly(id)) { wizTake(id); break; }
+  for (const [id, row] of Object.entries(custom.rows)) row.querySelector('label').style.color = id in s.active ? 'var(--ok)' : '';
+  drawPlaces();
+}
+// the list of actions ends with L4, R4, L5, R5, then Capture and the rest of Ctrl+Alt+6 to 0
+function rank(row) {
+  const combo = /^kb-29\.56\.(\d+)$/.exec(row.dataset.id), key = combo ? Number(combo[1]) : 0;   // key 2 is "1" … 11 is "0"
+  if (key >= 6 && key <= 11) return 100 + key;
+  const back = ['l4', 'r4', 'l5', 'r5'].indexOf(key >= 2 && key <= 5 ? ['l4', 'r4', 'l5', 'r5'][key - 2] : row.dataset.name);
+  return back < 0 ? 0 : 10 + back;
+}
+async function openCustom(key, mode = 'actions') {
+  const detect = mode === 'detect';
   const s = await api('/api/custom?entity=' + encodeURIComponent(key));
-  custom = {key, assign: {...s.assign}, rows: {}};
-  $('custom-title').textContent = 'Set up buttons: ' + s.name; $('custom-rows').replaceChildren();
-  for (const id of Object.keys(s.assign)) customRow(id, s.active[id] || (id.startsWith('hat-') ? id.slice(4) : ''));
+  custom = {key, mode, assign: {...s.assign}, rows: {}, buttons: s.buttons, places: {...s.places}, active: {}, chosen: ''};
+  $('custom-drawing').innerHTML = s.drawing;  // the app's own drawing
+  custom.steamName = s.steam_name;
+  $('custom-pick').replaceChildren(opt(s.drawing ? s.chosen : s.chosen || '', s.chosen && !s.drawing ? 'Steam’s or your own (no wizard)' : 'None chosen'),
+    ...Object.entries(s.drawings).map(([k, label]) => opt(k, label)));
+  if (s.drawing) $('custom-pick').options[0].remove();
+  $('custom-pick').value = s.chosen;
+  $('custom-wizard').hidden = !detect || !s.drawing; $('wiz').hidden = true; $('wiz-start').hidden = false;
+  $('custom-art').hidden = !s.drawing; $('custom-arthint').hidden = !detect; $('custom-nodraw').hidden = !detect || !!s.drawing;
+  $('custom-title').textContent = (detect ? 'Detect buttons: ' : 'Set up buttons: ') + s.name; $('custom-rows').replaceChildren();
+  $('custom-hint').textContent = (detect ? 'Tell the app which buttons this controller has, and where they are. What they do is chosen under “Set up buttons…”. Press each button once, or use the step-by-step match.'
+    : 'Choose what each detected button does.') + ' Steam receives the presses too, so use a phone, or leave Steam on a screen where that does no harm.';
+  $('custom-seqbox').hidden = !detect; $('custom-seq').checked = !!s.sequence;
+  $('custom-outside').hidden = !detect; $('custom-pickrow').hidden = !detect; $('custom-next').hidden = !detect;
+  for (const [id, usual] of Object.entries(s.inputs)) customRow(id, s.active[id] || usual);
   customMsg(s.outdated ? '⚠ Press “Update helper” first.' : !s.running ? '⚠ The helper service is not running.' : 'Waiting for a button…');
-  customUpdate(s); $('custom').showModal();
+  $('custom-none').hidden = detect || Object.keys(s.inputs).length > 0;
+  customUpdate(s);
+  if (!detect) $('custom-rows').append(...[...$('custom-rows').children].sort((a, b) => rank(a) - rank(b)));
+  if (!$('custom').open) $('custom').showModal();
   clearInterval(customTimer);
   customTimer = setInterval(async () => {
     if (!$('custom').open) return clearInterval(customTimer);
@@ -1298,11 +1522,40 @@ async function openCustom(key) {
   }, 200);
 }
 $('custom-close').onclick = () => $('custom').close();
+const saveDetected = () => api('/api/custom', {key: custom.key, places: custom.places, buttons: Object.keys(custom.rows), assign: custom.assign});
 $('custom-save').onclick = e => msgBusy(e.target, customMsg, async () => {
-  customMsg('Type your password in the prompt on the PC’s desktop.', 'act');
-  await api('/api/custom', {key: custom.key, assign: custom.assign});
-  customMsg('Saved. Now switch the controller off and on again.', 'act'); await loadControllers();
+  if (custom.mode === 'detect') {   // a password is asked for only if a removed button had an action
+    await saveDetected(); customMsg('✓ Detected buttons saved.', 'ok');
+  } else {
+    customMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+    await api('/api/custom', {key: custom.key, assign: custom.assign});
+    customMsg('Saved. Now switch the controller off and on again.', 'act');
+  }
+  await loadControllers();
 });
+$('custom-next').onclick = e => msgBusy(e.target, customMsg, async () => { await saveDetected(); await openCustom(custom.key, 'actions'); });
+$('custom-godetect').onclick = () => openCustom(custom.key, 'detect');
+$('custom-seq').onchange = async e => {
+  const box = e.target, on = box.checked; box.disabled = true;
+  customMsg('Type your password in the prompt on the PC’s desktop.', 'act');
+  try { await api('/api/sequence', {key: custom.key, on}); customMsg((on ? 'On.' : 'Off.') + ' Now switch the controller off and on again.', 'act'); }
+  catch (err) { box.checked = !on; customMsg(err.message, 'bad'); }
+  box.disabled = false;
+};
+
+// ---- the chart of combinations: [what is pressed, what Steam gets, whether it needs setting up]
+const combo = (id, keys, gets, yours) => {
+  const row = el('div'), pressed = el('span', 'keys');
+  keys.forEach((k, i) => pressed.append(...(i ? ['+', el('kbd', '', k)] : [el('kbd', '', k)])));
+  row.append(pressed, el('i', '', '➜'), el('span', yours ? 'to yours' : 'to', gets)); $(id).append(row);
+};
+[['1', 'L4 back button'], ['2', 'R4 back button'], ['3', 'L5 back button'], ['4', 'R5 back button'], ['5', 'Capture (Share or Quick Access)'],
+  ['6', 'You choose (Mute on DualSense)', true], ['7', 'You choose', true], ['8', 'You choose', true], ['9', 'You choose', true], ['0', 'You choose', true]]
+  .forEach(([n, gets, yours]) => combo('combos-keys', ['Ctrl', 'Alt', n], gets, yours));
+[['D-pad ◀', 'L4 back button'], ['D-pad ▶', 'R4 back button'], ['D-pad ▲', 'L5 back button'], ['D-pad ▼', 'R5 back button'],
+  ['L3', 'You choose', true], ['R3', 'You choose', true]].forEach(([third, gets, yours]) => combo('combos-pad', ['LB', 'RB', third], gets, yours));
+for (const b of document.querySelectorAll('[data-combos]')) b.onclick = () => $('combos').showModal();
+$('combos-close').onclick = () => $('combos').close();
 
 // ---- check-up, vibration strength and light colour
 const CHECKS = [['a', 'A (bottom)'], ['b', 'B (right)'], ['x', 'X (left)'], ['y', 'Y (top)'], ['up', 'D-pad up'], ['down', 'D-pad down'],
@@ -1338,14 +1591,14 @@ function renderCheck() {
     box.dataset.shows = text + note; box.className = gone ? 'skip' : !seen ? '' : ok ? 'ok' : 'warn';
     box.setAttribute('aria-pressed', gone); box.replaceChildren(document.createTextNode(text), el('small', '', note));
   });
-  const tips = [], lost = [...check.seen].filter(n => n !== 'rumble' && !checkPasses(n));
+  const tips = [], lost = [...check.seen].filter(n => n !== 'rumble' && !/^key|^quickaccess$/.test(n) && !checkPasses(n));
   const out = [];  // things to do away from this page
   if (s.note) out.push(s.note + ' The mode is changed on the controller itself.');
   if (s.carries && !s.carries.gyro && check.seen.has('motion')) tips.push(model + ' has no gyro. Choose DualSense, Switch Pro, Steam Deck or Generic controller to pass it on.');
   if (check.hasMotion === false) out.push('No motion sensor is visible in this mode. If the controller has a gyro, try its Switch or PlayStation mode and add it again.');
   if (lost.some(n => n !== 'motion')) tips.push('For buttons this model can’t pass, choose DualSense Edge, Steam Deck or Generic controller under “Show in Steam as”. With Generic controller you can also give them another job.');
-  if (check.unknown.size) tips.push(`${check.unknown.size} button(s) arrived that have no job yet. Choose “Generic controller” under “Show in Steam as” and use “Set up buttons…”.`);
-  if (s.vid === 0x3537) out.push('GameSir’s extra buttons only arrive as key presses: in GameSir Connect, set them to Ctrl+Alt+1 up to Ctrl+Alt+6.');
+  if (check.unknown.size) tips.push(`${check.unknown.size} button(s) arrived that have no job yet. Pick a model under “Show in Steam as” and use “Set up buttons…”.`);
+  if (s.vid === 0x3537) out.push('GameSir’s extra buttons only arrive as key presses: in GameSir Connect, set them to Ctrl+Alt+1 to 9 or 0, then add them under “Detect buttons…” and give them jobs under “Set up buttons…”.');
   if (check.felt === false) out.push('No vibration: raise the strength, or try the controller’s other mode (X-input usually has it) and add it again.');
   if (check.seen.size > 6) tips.push('A button on your controller that never turns green isn’t being sent in this mode, so no app setting can bring it back.');
   $('check-tips').replaceChildren(...tips.map(t => el('p', 'hint', t)), ...out.map(t => el('div', 'outside', t)));

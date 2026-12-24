@@ -18,12 +18,42 @@ import steam_art
 import steam_glyphs
 import steam_overlay
 import steam_stock
-from controller_spoof import IDENTITIES
+from controller_spoof import IDENTITIES, INPUT_RE
 
 STEAM = Path(os.environ.get("CONTROLLER_WAKE_STEAM", Path.home() / ".local/share/Steam"))
 PREFS = "steamapps/common/Steam Controller Configs/*/config/preferences_*.vdf"
 NAME_RE = re.compile(r'[^"\\\x00-\x1f]{1,40}')
 MAX_DRAWINGS = 20
+# The buttons of a drawing: what lights them in Steam. x1 to x3: buttons Steam has no name for.
+STATES = {"a": "bButtonSouth", "b": "bButtonEast", "x": "bButtonWest", "y": "bButtonNorth", "lb": "bLeftBumper",
+          "rb": "bRightBumper", "l2": "bLeftTrigger", "r2": "bRightTrigger", "back": "bViewButton", "start": "bOptionsButton",
+          "guide": "bSteamButton", "misc": "bQuickAccessButton", "l4": "bL4", "r4": "bR4", "l5": "bL5", "r5": "bR5",
+          "up": "bDPadUp", "down": "bDPadDown", "left": "bDPadLeft", "right": "bDPadRight", "l3": "bLeftStick", "r3": "bRightStick"}
+SPOTS = {*STATES.values(), "x1", "x2", "x3", "x4", "x5"}
+
+
+def clean_places(places):
+    """{button on the drawing: physical input linked to it}, one place per input, anything invalid left out."""
+    out = {}
+    for spot, ident in dict(places or {}).items():
+        if spot in SPOTS and isinstance(ident, str) and INPUT_RE.fullmatch(ident) and ident not in out.values():
+            out[spot] = ident
+    return out
+
+
+def clean_buttons(buttons):
+    """The inputs found on a controller, in the order they were found."""
+    return list(dict.fromkeys(b for b in list(buttons or [])[:80] if isinstance(b, str) and INPUT_RE.fullmatch(b)))
+
+
+def lights(links, held, assign):
+    """For the buttons now held ({input: usual job}): which linked places light, and which of Steam's own not to."""
+    lit = sorted(spot for spot, ident in links.items() if ident in held)
+    dark = sorted({STATES[job] for ident, usual in held.items() if ident in links.values()
+                   for job in [assign.get(ident, usual)] if job in STATES})
+    return lit, dark
+
+
 XBOX_PADS = ("xbox360", "xboxseries", "xboxelite2", "generic", "ps3", "switch2pro", "joyconpair", "joyconleft",
              "joyconright")  # input devices: Steam names them by model, not by serial number
 
@@ -91,6 +121,7 @@ class Looks:
         self.path = Path(folder) / "looks.json"
         self.drawings = Path(folder) / "my-drawings"
         self.live = False  # drawings are in the running Steam
+        self.linked = {}  # {serial number: (controller, {button on the drawing: input})}, to light them as they're pressed
         self.lock = threading.RLock()
 
     def load(self):
@@ -163,6 +194,29 @@ class Looks:
                     out.update(dict.fromkeys(self._serials(d, key, controllers[key]), entry["drawing"]))
             return out
 
+    def places(self, controllers):
+        """{serial number: (controller, {button on the drawing: input})} where buttons were linked to a drawing."""
+        with self.lock:
+            d, out = self.load(), {}
+            for key, entry in d["controllers"].items():
+                found = clean_places(entry.get("places"))
+                if key in controllers and found and entry.get("drawing") in steam_art.CUSTOM:
+                    out.update(dict.fromkeys(self._serials(d, key, controllers[key]), (key, found)))
+            return out
+
+    def set_buttons(self, key, buttons):
+        with self.lock:
+            d = self.load()
+            d["controllers"].setdefault(key, {})["buttons"] = clean_buttons(buttons)
+            self._save(d)
+
+    def set_places(self, key, places, controllers):
+        with self.lock:
+            d = self.load()
+            d["controllers"].setdefault(key, {})["places"] = clean_places(places)
+            self._save(d)
+        return self.show(controllers)
+
     def _flag(self, wanted):
         """Steam's debugging connection. Returns True if it was just switched on."""
         flag = STEAM / ".cef-enable-remote-debugging"
@@ -185,8 +239,10 @@ class Looks:
             wanted = any(e.get("drawing") for k, e in self.load()["controllers"].items() if k in controllers)
             try:
                 self._flag(wanted)
+                self.linked = self.places(controllers)
                 if choices:
-                    self.live = steam_overlay.apply(choices, self.pictures(), steam_stock.spec(STEAM)) or self.live
+                    self.live = steam_overlay.apply(choices, self.pictures(), steam_stock.spec(STEAM),
+                                                    {s: sorted(links) for s, (_key, links) in self.linked.items()}) or self.live
                 elif self.live:
                     steam_overlay.apply({}, {})
                     self.live = False

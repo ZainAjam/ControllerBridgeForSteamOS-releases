@@ -130,10 +130,121 @@ MODIFIERS = {29: 29, 97: 29, 42: 42, 54: 42, 56: 56, 100: 56, 125: 125, 126: 125
 # What a physical input of a "generic" controller can be made to be; "" is nothing.
 TARGETS = ("", "a", "b", "x", "y", "lb", "rb", "l2", "r2", "back", "start", "guide", "l3", "r3",
            "up", "down", "left", "right", "l4", "r4", "l5", "r5", "misc", "mute",
-           "key-screenshot", "key-overlay", "key-esc", "key-f13")
+           "key-screenshot", "key-overlay", "key-esc", "key-f13", "quickaccess")
 # What a button set to a "key-..." target types, on a keyboard of our own.
 KEY_ACTIONS = {"key-screenshot": (88,), "key-overlay": (42, 15), "key-esc": (1,), "key-f13": (183,)}
-INPUT_RE = re.compile(r"b\d{1,3}|h\d{1,2}[+-]|hat-(up|down|left|right)|kb-\d{1,3}(\.\d{1,3}){0,8}")
+# A button can also be set to any keys and mouse buttons held together: "keys:29.46" is Ctrl+C.
+COMBO_RE = re.compile(r"keys:\d{1,3}(\.\d{1,3}){0,5}")
+MOUSE_BUTTONS = (272, 273, 274, 275, 276)  # left, right, middle, back, forward
+MODIFIER_KEYS = (29, 97, 42, 54, 56, 100, 125, 126)
+
+
+def key_codes(target):
+    """The keys and mouse buttons a target holds down; empty for anything else."""
+    if target in KEY_ACTIONS:
+        return KEY_ACTIONS[target]
+    if not COMBO_RE.fullmatch(target):
+        return ()
+    codes = tuple(int(c) for c in target[5:].split("."))
+    return codes if all(1 <= c <= 248 or c in MOUSE_BUTTONS for c in codes) else ()
+
+
+INPUT_RE = re.compile(r"b\d{1,3}|h\d{1,2}[+-]|hat-(up|down|left|right)|kb-\d{1,3}(\.\d{1,3}){0,8}|chord-(up|down|left|right|l3|r3)")
+
+
+QAM_LEAD, QAM_TAP = 0.1, 0.25  # Home goes down this long before A; a short tap is still held this long
+
+
+def quick_access(buttons, has_button, now, since):
+    """A button set to open Steam's Quick Access menu: that button where the model has one, else Steam's own
+    shortcut, Home then A, which also works in games. Returns when the press began (0 when it is over)."""
+    held = "quickaccess" in buttons
+    buttons.discard("quickaccess")
+    if not held and (not since or now - since >= QAM_TAP):
+        return 0.0
+    since = since or now
+    if has_button:
+        buttons.add("misc")
+    else:
+        buttons.add("guide")
+        if now - since >= QAM_LEAD:
+            buttons.add("a")
+    return since
+
+
+# For pads whose software can only record macros of their own buttons: LB + RB + one more, pressed together, is a button
+# of its own. What it does until told otherwise is given here.
+CHORD_THIRDS = {"left": "l4", "right": "r4", "up": "l5", "down": "r5", "l3": "", "r3": ""}
+CHORD_WAIT = 0.04   # the three must arrive this close together, so this long a bumper waits for the others
+CHORD_HOLD = 0.05   # the shortest press passed on, as a macro or a quick tap can be over at once
+# Some software can only play a macro's buttons one after another. A controller set for that ("sequence") also counts
+# LB, then RB (either way round), then the third, each following the last at once. The price is a longer wait.
+SEQ_STEP = 0.07     # longest a macro holds one step, and so how long a bumper is held back
+SEQ_GAP = 0.025     # longest from letting one step go to pressing the next
+
+
+class Chords:
+    """Turns those combinations into one button each, holding back the presses that make them up."""
+    MEMBERS = ("lb", "rb", *CHORD_THIRDS)
+
+    def __init__(self, sequence=False):
+        self.sequence = sequence
+        self.primed = {}    # sequence: {bumper let go: (input, until when the next step may still follow)}
+        self.since = {}     # {button: (when it was pressed, input)}
+        self.eaten = set()  # part of a combination: not passed on until let go
+        self.fired = {}     # {third button: earliest time the combination may end}
+        self.taps = {}      # {input: (button, until)} let go while still being held back
+
+    def _waiting(self, name, now):
+        """Might this press still turn out to be part of a combination? The others only wait next to a bumper."""
+        when = self.since[name][0]
+        if now - when >= (SEQ_STEP if self.sequence and name in ("lb", "rb") else CHORD_WAIT):
+            return False
+        return name in ("lb", "rb") or any(b in self.since and abs(self.since[b][0] - when) <= CHORD_WAIT for b in ("lb", "rb"))
+
+    def apply(self, held, now):
+        """held: {input: button}. Returns the same with combinations in place of the buttons that make them."""
+        names = {name: ident for ident, name in held.items() if name in self.MEMBERS}
+        for name, ident in names.items():
+            self.since.setdefault(name, (now, ident))
+        for name in [n for n in self.since if n not in names]:
+            if name not in self.eaten and self._waiting(name, now):
+                if self.sequence and name in ("lb", "rb"):
+                    self.primed[name] = self.since[name][1], now + SEQ_GAP
+                    self.primed = {n: (ident, now + SEQ_GAP) for n, (ident, _until) in self.primed.items()}
+                else:
+                    self.taps[self.since[name][1]] = name, now + CHORD_HOLD
+            del self.since[name]
+            self.eaten.discard(name)
+        for third in CHORD_THIRDS:
+            if third not in self.since or third in self.eaten:
+                continue
+            start = self.since[third][0]
+            together = [b for b in ("lb", "rb") if b in self.since and b not in self.eaten
+                        and abs(self.since[b][0] - start) <= CHORD_WAIT]
+            steps = [b for b in ("lb", "rb") if b in self.primed or (b in self.since and b not in self.eaten)]
+            if len(together) == 2 or (len(steps) == 2 and self.primed and now - start < CHORD_WAIT):
+                self.eaten.update((third, *(b for b in ("lb", "rb") if b in self.since)))
+                self.primed = {}
+                self.fired[third] = now + CHORD_HOLD
+        # a step that nothing followed was an ordinary press after all
+        going = any(b in self.since and now - self.since[b][0] < SEQ_STEP for b in ("lb", "rb"))
+        for name, (ident, until) in list(self.primed.items()):
+            if now >= until and not going:
+                self.taps[ident] = name, now + CHORD_HOLD
+                del self.primed[name]
+        out = {i: n for i, n in held.items() if n not in self.since or not (n in self.eaten or self._waiting(n, now))}
+        for third, until in list(self.fired.items()):
+            if now < until or (third in self.since and third in self.eaten):
+                out["chord-" + third] = CHORD_THIRDS[third]
+            else:
+                del self.fired[third]
+        for ident, (name, until) in list(self.taps.items()):
+            if now < until:
+                out[ident] = name
+            else:
+                del self.taps[ident]
+        return out
 
 
 def custom_pid(key):
@@ -350,6 +461,7 @@ class Source:
     """Reads one real controller, and stops everything else from reading it."""
 
     assign, typed = {}, frozenset()  # {input: target} of a generic controller; keys held on a dongle's keyboard
+    chords = None
     battery, charging = None, False
 
     def __init__(self, found, mapping="", custom=None, grab=True):
@@ -361,6 +473,7 @@ class Source:
         self.gyro, self.accel = (0.0, 0.0, 0.0), (0.0, 1.0, 0.0)
         self.effect, self.fds = -1, {}
         self.typed, self.logged = set(), set()
+        self.chords = Chords(bool((custom or {}).get("sequence")))
         self.hid_rumble = found.vid == 0x2DC8 and found.driver != "xpad" and not found.rumbles and bool(found.hidraw)
         self.hid_motion = self.layout is HORIPAD and bool(found.hidraw)
         try:
@@ -518,7 +631,7 @@ class Source:
             keys = mods + ([key] if key else [])
             name = COMBO_KEYS.get(key, "") if {29, 56} <= set(mods) else ""
             out["kb-" + ".".join(map(str, keys))] = name
-        return out
+        return self.chords.apply(out, time.monotonic()) if self.chords else out
 
     def state(self):
         held = self.active()
@@ -1089,6 +1202,7 @@ class SteamController2015(ValveTarget):
 # ------------------------------------------------------ virtual Xbox controller
 UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP, UI_ABS_SETUP = 0x5501, 0x5502, 0x405C5503, 0x401C5504
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_FFBIT, UI_SET_PHYS = 0x40045564, 0x40045565, 0x40045567, 0x4004556B, 0x4008556C
+UI_SET_RELBIT, EV_REL = 0x40045566, 0x02
 UI_SET_MSCBIT, UI_SET_PROPBIT = 0x40045568, 0x4004556E
 EV_MSC, MSC_TIMESTAMP, INPUT_PROP_ACCELEROMETER = 4, 5, 6
 ACCEL_RES, GYRO_RES = 8192, 1024  # steps per g and per degree a second
@@ -1272,20 +1386,23 @@ class Keyboard(Xbox):
         self.held = set()
         self.fd = fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         _ioctl(fd, UI_SET_EVBIT, EV_KEY)
-        for code in {c for codes in KEY_ACTIONS.values() for c in codes}:
+        for code in (*range(1, 249), *MOUSE_BUTTONS):
             _ioctl(fd, UI_SET_KEYBIT, code)
+        _ioctl(fd, UI_SET_EVBIT, EV_REL)  # it never moves, but without the axes its mouse buttons are ignored
+        for axis in (0, 1):
+            _ioctl(fd, UI_SET_RELBIT, axis)
         self._set_phys(fd, phys)
         _ioctl(fd, UI_DEV_SETUP, struct.pack("=4H80sI", self.BUS, self.vid, self.pid, self.VERSION, self.name.encode(), 0))
         _ioctl(fd, UI_DEV_CREATE, 0)
         return fd
 
     def send(self, state):
-        now = {c for name in state.b & set(KEY_ACTIONS) for c in KEY_ACTIONS[name]}
+        now = {c for name in state.b for c in key_codes(name)}
         if now == self.held:
             return
-        # modifiers (the lower codes of a combination) go down first and come up last
-        changes = [(c, 1) for c in sorted(now - self.held, key=lambda c: c != 42)] + \
-                  [(c, 0) for c in sorted(self.held - now, key=lambda c: c == 42)]
+        # modifiers go down first and come up last
+        changes = [(c, 1) for c in sorted(now - self.held, key=lambda c: c not in MODIFIER_KEYS)] + \
+                  [(c, 0) for c in sorted(self.held - now, key=lambda c: c in MODIFIER_KEYS)]
         self.held = now
         for code, value in changes:
             os.write(self.fd, EVENT.pack(0, 0, EV_KEY, code, value) + EVENT.pack(0, 0, EV_SYN, SYN_REPORT, 0))
@@ -1385,7 +1502,9 @@ class Bridge(threading.Thread):
     def __init__(self, found, key, identity, mapping="", custom=None):
         super().__init__(daemon=True)
         self.found, self.key, self.identity, self.mapping = found, key, identity, mapping
-        self.custom, self.reported = (custom or {}) if identity == "generic" else None, None
+        # button set-up: every generic controller has one, other models once a button has been given a job
+        self.generic, self.reported = identity == "generic", None
+        self.custom = (custom or {}) if self.generic or (custom or {}).get("assign") or (custom or {}).get("sequence") else None
         # Stable made-up address (the 02 marks it as locally assigned), so Steam keeps per-controller settings.
         self.mac = b"\x02" + hashlib.sha256(f"{key}/{found.port}/{identity}".encode()).digest()[:5]
         self.stopping = False
@@ -1405,11 +1524,11 @@ class Bridge(threading.Thread):
         try:
             source = Source(self.found, self.mapping, self.custom)
             target = make_target(self.identity, self.mac)
-            if self.custom is not None:
+            if self.generic:
                 target.pid, target.name = custom_pid(self.key), self.custom.get("name") or target.name
                 target.with_motion = source.has_motion
             target.open(PHYS_PREFIX + self.key)
-            if self.custom is not None and set(self.custom.get("assign", {}).values()) & set(KEY_ACTIONS):
+            if self.custom and any(map(key_codes, self.custom.get("assign", {}).values())):
                 keys = Keyboard(0x1209, custom_pid(self.key) ^ 0x1000, "Controller Bridge keys", self.mac)
                 keys.open(PHYS_PREFIX + self.key)
             self.hide()
@@ -1432,6 +1551,7 @@ class Bridge(threading.Thread):
     def pump(self, source, target, keys=None):
         last = rumble_until = test_until = next_live = next_battery = reported_at = 0.0
         waiting = guide = False
+        qam = 0.0
         live, tested, lights = check_live({}), None, (None, None)
         while not self.stopping:
             timeout = max(0.0, last + MOTION_INTERVAL - time.monotonic()) if waiting else HEARTBEAT
@@ -1468,17 +1588,18 @@ class Bridge(threading.Thread):
             waiting = waiting or "motion" in news
             if "pad" in news or now - last >= (MOTION_INTERVAL if waiting else HEARTBEAT):
                 state = source.state()
+                home = "guide" in state.b  # the real Home button, which also wakes the TV
+                qam = quick_access(state.b, IDENTITIES[self.identity][2] in (SteamDeck, SteamController2026), now, qam)
                 target.send(state)
                 if keys:
                     keys.send(state)
                 last, waiting = now, False
                 checking = time.time() - live["check"] < 5
-                if self.custom is not None or checking:
-                    held = source.active()
-                    if held != self.reported or (checking and now - reported_at >= 0.2):
-                        self.reported, reported_at = held, now
-                        self.report(source.snapshot(state))
-                if ("guide" in state.b) != guide:
+                held = source.active()  # for the set-up screen, which every model has
+                if held != self.reported or (checking and now - reported_at >= 0.2):
+                    self.reported, reported_at = held, now
+                    self.report(source.snapshot(state))
+                if home != guide:
                     guide = not guide
                     if guide:
                         self.announce_guide()
@@ -1509,8 +1630,9 @@ RENAMED = {"gamesirpro": "generic", "custom": "generic"}
 def check_custom(data):
     """A generic controller's settings with anything invalid left out."""
     name = re.sub(r"[\x00-\x1f\x7f]", "", str(data.get("name", "")))[:40]
-    assign = {k: v for k, v in dict(data.get("assign") or {}).items() if INPUT_RE.fullmatch(k) and v in TARGETS}
-    return {"name": name, "assign": dict(list(assign.items())[:80])}
+    assign = {k: v for k, v in dict(data.get("assign") or {}).items() if INPUT_RE.fullmatch(k) and (v in TARGETS or key_codes(str(v)))}
+    out = {"name": name, "assign": dict(list(assign.items())[:80])}
+    return {**out, "sequence": True} if data.get("sequence") else out
 
 
 def pack_custom(data):

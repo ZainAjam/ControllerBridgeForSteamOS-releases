@@ -35,9 +35,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import steam_art
 import steam_glyphs
 import steam_looks
-from controller_spoof import (GUIDE, IDENTITIES, LIVE, MAPPING_RE, PHYS_PREFIX, RENAMED, Source, battery_of, carries,
+import steam_overlay
+from controller_spoof import (CHORD_THIRDS, COMBO_KEYS, GENERIC, GUIDE, IDENTITIES, LIVE, MAPPING_RE, PHYS_PREFIX, RENAMED, Source, battery_of, carries,
                               check_custom, check_live, custom_pid, find_controllers, pack_custom, read_live, scaled)
 
 APP_DIR = Path(__file__).resolve().parent
@@ -46,7 +48,7 @@ CONFIG_PATH = Path(os.environ.get(
 UNIT_NAME = "controller-wake.service"
 UNIT_PATH = Path.home() / ".config/systemd/user" / UNIT_NAME
 DEFAULT_PORT = 8484
-APP_VERSION = "62"  # bump when the GUI and backend change together; the GUI warns if they differ
+APP_VERSION = "76"  # bump when the GUI and backend change together; the GUI warns if they differ
 
 DEFAULTS = {
     "controller": {"devices": [], "usb_devices": [], "modes": {}, "usb_resleep": 0, "adapter": "", "guide_switch": 1, "cooldown_seconds": 60, "resume_settle_seconds": 5,
@@ -1165,8 +1167,10 @@ def _apply_spoof(devices, ids):
         args = ["spoof"]
         for k, v in devices.items():
             mapping = steam_mapping(*ids[k]) if k in ids else ""
-            if v == "generic":
-                own = {"name": controller_names(load_config()).get(k, ""), "assign": custom_assignments().get(k, {})}
+            assign = custom_assignments().get(k, {})
+            sequence = k in sequence_controllers()
+            if v == "generic" or assign or sequence:
+                own = {"name": controller_names(load_config()).get(k, ""), "assign": assign, "sequence": sequence}
                 args.append(f"{k.lower()}={v}={mapping}={pack_custom(own)}")
             else:
                 args.append(f"{k.lower()}={v}" + (f"={mapping}" if mapping else ""))
@@ -1175,6 +1179,35 @@ def _apply_spoof(devices, ids):
 
 # ------------------------------------------------------- custom controllers
 CUSTOM_PATH = CONFIG_PATH.parent / "custom.json"
+SEQUENCE_PATH = CONFIG_PATH.parent / "sequence.json"
+
+
+def sequence_controllers():
+    """The controllers whose macros play their buttons one after another."""
+    try:
+        return {str(k) for k in json.loads(SEQUENCE_PATH.read_text())}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def save_sequence(keys):
+    SEQUENCE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SEQUENCE_PATH.write_text(json.dumps(sorted(keys)))
+
+
+def set_sequence(key, on):
+    if key not in controller_names(load_config()):
+        raise AppError("Add this controller first.")
+    identity = spoofed().get(key)
+    if not identity:
+        raise AppError("Choose a model under \u201cShow in Steam as\u201d first.")
+    before = sequence_controllers()
+    save_sequence(before | {key} if on else before - {key})
+    try:
+        set_spoof(key, identity)
+    except Exception:  # such as a cancelled password prompt
+        save_sequence(before)
+        raise
 
 
 def custom_assignments():
@@ -1188,6 +1221,17 @@ def custom_assignments():
         return {}
 
 
+def usual_job(ident):
+    """What a button does until told otherwise, going by its input. The press itself corrects a wrong guess."""
+    if ident.startswith("kb-29.56."):
+        return COMBO_KEYS.get(int(ident.rsplit(".", 1)[1]), "") if ident.count(".") == 2 else ""
+    if ident.startswith("chord-"):
+        return CHORD_THIRDS.get(ident[6:], "")
+    if ident.startswith("hat-"):
+        return ident[4:]
+    return GENERIC.buttons.get(int(ident[1:]), "") if re.fullmatch(r"b\d+", ident) else ""
+
+
 def custom_state(key):
     if key not in controller_names(load_config()):
         raise AppError("Add this controller first.")
@@ -1195,23 +1239,42 @@ def custom_state(key):
         held = json.loads((GUIDE.parent / f"inputs-{key.lower()}.json").read_text())["active"]
     except (OSError, ValueError, KeyError):
         held = {}
-    return {"name": controller_names(load_config())[key], "assign": custom_assignments().get(key, {}), "active": held,
-            "applied": spoofed().get(key) == "generic", "running": spoof_running(), "outdated": spoof_outdated()}
+    identity, looks = spoofed().get(key, ""), LOOKS.load()["controllers"].get(key, {})
+    drawing = looks.get("drawing", "")
+    assign, places = custom_assignments().get(key, {}), steam_looks.clean_places(looks.get("places"))
+    return {"name": controller_names(load_config())[key], "assign": assign, "active": held,
+            "inputs": {i: usual_job(i) for i in (*steam_looks.clean_buttons(looks.get("buttons")), *places.values(), *assign)},
+            "applied": bool(identity), "running": spoof_running(), "outdated": spoof_outdated(),
+            "buttons": carries(identity)["buttons"] if identity else None,
+            "drawing": steam_art.preview(drawing, spots=True) if drawing in steam_art.CUSTOM else "",
+            "places": places, "sequence": key in sequence_controllers(), "steam_name": looks.get("name", ""),
+            "drawings": {k: label for k, (label, _parts) in steam_art.CUSTOM.items()},
+            "chosen": drawing}
 
 
-def save_custom(key, assign):
+def save_custom(key, assign=None, places=None, buttons=None):
+    """What was detected (buttons, places) and what each button does (assign). Anything left out stays."""
     if key not in controller_names(load_config()):
         raise AppError("Add this controller first.")
     every = custom_assignments()
     before = dict(every)
-    every[key] = check_custom({"assign": assign if isinstance(assign, dict) else {}})["assign"]
-    CUSTOM_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CUSTOM_PATH.write_text(json.dumps(every, indent=1))
-    try:
-        set_spoof(key, "generic")
-    except Exception:  # such as a cancelled password prompt: forget the change
-        CUSTOM_PATH.write_text(json.dumps(before, indent=1))
-        raise
+    if assign is not None:
+        every[key] = check_custom({"assign": assign if isinstance(assign, dict) else {}})["assign"]
+    if every.get(key, {}) != before.get(key, {}):  # detecting alone needs no password
+        identity = spoofed().get(key)
+        if not identity:
+            raise AppError("Choose a model under \u201cShow in Steam as\u201d first.")
+        CUSTOM_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CUSTOM_PATH.write_text(json.dumps(every, indent=1))
+        try:
+            set_spoof(key, identity)
+        except Exception:  # such as a cancelled password prompt: forget the change
+            CUSTOM_PATH.write_text(json.dumps(before, indent=1))
+            raise
+    if buttons is not None:
+        LOOKS.set_buttons(key, buttons if isinstance(buttons, list) else [])
+    if places is not None:
+        LOOKS.set_places(key, places if isinstance(places, dict) else {}, look_controllers())
 
 
 # ------------------------------------------- tuning, check-up and health check
@@ -2171,6 +2234,28 @@ class Watcher(threading.Thread):
             except (OSError, IndexError):
                 pass
 
+    def watch_presses(self):
+        """Light the buttons linked to a drawing as they are pressed, including ones that send Steam nothing."""
+        sent, quiet = {}, {}
+        while True:
+            linked = dict(LOOKS.linked)
+            time.sleep(0.03 if linked else 0.5)
+            for serial, (key, links) in linked.items():
+                try:
+                    path = GUIDE.parent / f"inputs-{key.lower()}.json"
+                    stamp = path.stat().st_mtime_ns
+                    if sent.get(serial) == stamp or time.monotonic() < quiet.get(serial, 0):
+                        continue
+                    held = json.loads(path.read_text())["active"]
+                    lit, dark = steam_looks.lights(links, held, custom_assignments().get(key, {}))
+                    # nothing on screen (such as during a game): look again in a second rather than on every press
+                    if steam_overlay.hold(serial, lit, dark):
+                        sent[serial] = stamp
+                    else:
+                        quiet[serial] = time.monotonic() + 1
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    quiet[serial] = time.monotonic() + 1
+
     def watch_drawings(self):
         while True:
             time.sleep(5)
@@ -2783,14 +2868,14 @@ def api_unpair_others(body, _e):
 BACKUP_APP, BACKUP_MAX = "controller-bridge", 4_000_000
 
 
-def _show_as(devices, custom):
+def _show_as(devices, custom, again=False):
     """Make these the profiles and button set-ups in force. A cancelled password prompt leaves both as they were."""
     before = custom_assignments()
-    if devices == spoofed() and custom == before:
+    if devices == spoofed() and custom == before and not again:
         return
     CUSTOM_PATH.parent.mkdir(parents=True, exist_ok=True)
     CUSTOM_PATH.write_text(json.dumps(custom, indent=1))
-    changed = devices != spoofed() or any(custom.get(k) != before.get(k) for k, v in devices.items() if v == "generic")
+    changed = again or devices != spoofed() or any(custom.get(k) != before.get(k) for k in devices)
     if not changed:
         return
     try:
@@ -2810,8 +2895,10 @@ def backup():
             "profiles": {k: v for k, v in spoofed().items() if k in keys},
             "custom": {k: v for k, v in custom_assignments().items() if k in keys},
             "tune": {k: v for k, v in tunings().items() if k in keys},
+            "sequence": sorted(sequence_controllers() & keys),
             "absent": {k: v for k, v in absent().items() if k in keys},
-            "looks": {k: {"name": v.get("name", ""), "drawing": v.get("drawing", "")} for k, v in looks.items() if k in keys},
+            "looks": {k: {"name": v.get("name", ""), "drawing": v.get("drawing", ""), "places": v.get("places", {}), "buttons": v.get("buttons", [])}
+                      for k, v in looks.items() if k in keys},
             "drawings": {k[3:]: v for k, v in LOOKS.pictures().items()},
             "button_sets": GLYPHS.load()["sets"],
             "button_pictures": GLYPHS.own()}
@@ -2835,13 +2922,15 @@ def _read_backup(data):
         out["modes"] = {k: str(v)[:40] for k, v in dict(c.get("modes") or {}).items() if k in keys}
         out["profiles"] = {k: v for k, v in table("profiles").items() if k in keys and v in IDENTITIES}
         out["custom"] = {k: check_custom(dict(assign=v))["assign"] for k, v in table("custom").items() if k in keys}
+        out["sequence"] = {str(k) for k in data.get("sequence") or []} & keys
         out["tune"] = {k: {n: check_live(v)[n] for n in ("rumble", "color")} for k, v in table("tune").items() if k in keys}
         out["absent"] = {k: clean_absent(v) for k, v in table("absent").items() if k in keys}
         out["looks"] = {}
         for k, v in table("looks").items():
             name, drawing = str(v.get("name", "")), str(v.get("drawing", ""))
             if k in keys and (not name or steam_looks.NAME_RE.fullmatch(name)):
-                out["looks"][k] = {"name": name, "drawing": drawing[:80]}
+                out["looks"][k] = {"name": name, "drawing": drawing[:80], "places": steam_looks.clean_places(v.get("places")),
+                                  "buttons": steam_looks.clean_buttons(v.get("buttons"))}
         out["drawings"] = {n: str(v) for n, v in table("drawings").items()
                            if re.fullmatch(r"[A-Za-z0-9 _-]{1,30}", n)}
         out["button_pictures"] = {n: steam_glyphs.check_svg(v) for n, v in table("button_pictures").items()
@@ -2860,9 +2949,12 @@ def restore_backup(data):
     new, old, problems = _read_backup(data), load_config(), []
     lists = {f: old["controller"][f] for f in ("devices", "usb_devices")}
     cfg = update_config({"controller": {"devices": new["devices"], "usb_devices": new["usb_devices"], **new["options"]}})
+    sequences = sequence_controllers()
+    save_sequence(new["sequence"])
     try:
-        _show_as(new["profiles"], new["custom"])
+        _show_as(new["profiles"], new["custom"], new["sequence"] != sequences)
     except Exception:
+        save_sequence(sequences)
         update_config({"controller": lists})
         raise
     with _update_lock:
@@ -2886,6 +2978,8 @@ def restore_backup(data):
     for key, look in new["looks"].items():
         try:
             LOOKS.set(key, look["name"], look["drawing"], pads)
+            LOOKS.set_buttons(key, look["buttons"])
+            LOOKS.set_places(key, look["places"], pads)
         except (steam_looks.LookError, OSError) as e:
             problems.append(f"Name and drawing of {key}: {e}")
     for profile, (on, pics) in new["button_sets"].items():
@@ -2911,7 +3005,14 @@ def copy_settings(source, target):
     custom.pop(target, None)
     if source in custom:
         custom[target] = custom[source]
-    _show_as(devices, custom)
+    sequences = sequence_controllers()
+    wanted = sequences - {target} | ({target} if source in sequences else set())
+    save_sequence(wanted)
+    try:
+        _show_as(devices, custom, wanted != sequences)
+    except Exception:
+        save_sequence(sequences)
+        raise
     own = tunings()
     own.pop(target, None)
     if source in own:
@@ -2923,6 +3024,8 @@ def copy_settings(source, target):
     drawing = looks.get(source, {}).get("drawing", "")
     if drawing or looks.get(target, {}).get("drawing"):
         LOOKS.set(target, looks.get(target, {}).get("name", ""), drawing, look_controllers())
+        LOOKS.set_buttons(target, looks.get(source, {}).get("buttons", []))
+        LOOKS.set_places(target, looks.get(source, {}).get("places", {}), look_controllers())
     sync_glyphs()
 
 
@@ -3096,9 +3199,10 @@ POST_ROUTES = {
     "/api/setup/done": api_done,
     "/api/setup/wake": lambda b, e: enable_wake_privileged(load_config()) or {"ok": True},
     "/api/controllers/spoof": api_spoof,
+    "/api/sequence": lambda b, _e: set_sequence(str(b.get("key", "")), bool(b.get("on"))) or {"ok": True},
     "/api/controllers/update": lambda b, e: update_spoof() or {"ok": True},
     "/api/controllers/off": api_turn_off,
-    "/api/custom": lambda b, _e: save_custom(str(b.get("key", "")), b.get("assign")) or {"ok": True},
+    "/api/custom": lambda b, _e: save_custom(str(b.get("key", "")), b.get("assign"), b.get("places"), b.get("buttons")) or {"ok": True},
     "/api/glyphs": api_glyphs_save,
     "/api/tune": lambda b, _e: save_tune(str(b.get("key", "")), b) or {"ok": True},
     "/api/health/repair": lambda _b, _e: repair() or health(),
@@ -3172,6 +3276,7 @@ def main():
         threading.Thread(target=Handler.watcher.watch_remote, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_glyphs, daemon=True).start()
         threading.Thread(target=Handler.watcher.watch_drawings, daemon=True).start()
+        threading.Thread(target=Handler.watcher.watch_presses, daemon=True).start()
     log.info("GUI at %s", url)
     if server.server_address[0] == "0.0.0.0":
         log.info("Also reachable from your network at http://%s:%d (password required)", lan_address(), args.port)

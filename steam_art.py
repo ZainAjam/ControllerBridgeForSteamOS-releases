@@ -44,23 +44,27 @@ def tarantula_pro():
                   "L880 585L850 600Q760 640 670 610L580 540L430 475Q332 420 345 262Z", "#383a41", "#6b6f78", 3),
         # the raised middle with the light strip
         _path("", "M712 78L1288 82L1272 102L1215 150L1130 215L870 215L785 148L728 100Z", "#2b2d33", "#6b6f78", 4),
+        # pressing its face is one button; its top edge also pushes downwards, L4 on the left and R4 on the right
+        _path("x3", "M742 116L1255 116L1215 150L1130 215L870 215L785 148Z", "#2b2d33", "none", 0),
+        _path("bL4", "M712 78L1000 80L1000 116L742 116L728 100Z", "#2b2d33", "#6b6f78", 3),
+        _path("bR4", "M1000 80L1288 82L1272 102L1255 116L1000 116Z", "#2b2d33", "#6b6f78", 3),
         _path("", "M785 147L868 204Q893 218 925 219L1000 219", "none", "#d35cf0", 11),
         _path("", "M1000 219L1078 218Q1108 217 1132 204L1212 147", "none", "#4f8dff", 11),
         _text(1000, 153, "GAMESIR", 44, fill="#9ba1ab"),
     ]
-    for state, x, y, turn in (("bQuickAccessButton", 698, 163, 28), ("bL5", 800, 228, 28), ("bR5", 1200, 230, -28), ("", 1298, 166, -28)):
+    for state, x, y, turn in (("bQuickAccessButton", 698, 163, 28), ("x4", 800, 228, 28), ("x5", 1200, 230, -28), ("x1", 1298, 166, -28)):
         parts.append((state, "rect", {"x": x - 46, "y": y - 21, "width": 92, "height": 42, "rx": 17, "fill": DARK,
                                       "stroke": LINE, "strokeWidth": 4, "transform": f"rotate({turn} {x} {y})"}, ""))
         parts.append(("", "path", {"d": f"M{x - 22} {y}h44", "stroke": "#6b6f78", "strokeWidth": 6,
                                    "transform": f"rotate({turn} {x} {y})"}, ""))
     for state, x, icon in (("bViewButton", 915, "M903 275h17v13h-17zM910 280h17v13h-17z"),
-                           ("", 1000, "M989 283a11 11 0 1 0 22 0a11 11 0 1 0 -22 0"),
+                           ("x2", 1000, "M989 283a11 11 0 1 0 22 0a11 11 0 1 0 -22 0"),
                            ("bOptionsButton", 1085, "M1072 275h26M1072 283h26M1072 291h26")):
         parts += [_circle(state, x, 283, 27, width=4), _path("", icon, "none", LINE, 3)]
     # the two buttons on the back, shown dashed where they sit behind the grips
-    parts += [("bL4", "rect", {"x": 372, "y": 690, "width": 74, "height": 150, "rx": 36, "fill": DARK, "stroke": LINE,
+    parts += [("bL5", "rect", {"x": 372, "y": 690, "width": 74, "height": 150, "rx": 36, "fill": DARK, "stroke": LINE,
                                      "strokeWidth": 5, "strokeDasharray": "14 10", "transform": "rotate(28 409 765)"}, ""),
-              ("bR4", "rect", {"x": 1554, "y": 690, "width": 74, "height": 150, "rx": 36, "fill": DARK, "stroke": LINE,
+              ("bR5", "rect", {"x": 1554, "y": 690, "width": 74, "height": 150, "rx": 36, "fill": DARK, "stroke": LINE,
                                       "strokeWidth": 5, "strokeDasharray": "14 10", "transform": "rotate(-28 1591 765)"}, "")]
     parts += [("", "rect", {"x": x - 13, "y": 354, "width": 26, "height": 11, "rx": 5, "fill": "#f4f7ff"}, "")
               for x in (903, 968, 1033, 1097)]
@@ -265,13 +269,15 @@ def parts_of(key):
     return _lines(CUSTOM[key][1]())
 
 
-def preview(key):
-    """The drawing as a plain SVG, nothing pressed."""
+def preview(key, spots=False):
+    """The drawing as a plain SVG, nothing pressed. spots: mark the buttons, for the set-up screen to pick from."""
     names = {"strokeWidth": "stroke-width", "fontSize": "font-size", "fontFamily": "font-family",
              "textAnchor": "text-anchor", "fontWeight": "font-weight", "strokeDasharray": "stroke-dasharray"}
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{VIEW}">']
-    for _state, tag, attrs, _stick in parts_of(key):
+    for state, tag, attrs, _stick in parts_of(key):
         a = " ".join(f'{names.get(k, k)}="{v}"' for k, v in attrs.items() if k != "children")
+        if spots and state and tag != "text":
+            a += f' data-spot="{state}"'
         out.append(f"<{tag} {a}>{escape(attrs['children'])}</{tag}>" if "children" in attrs else f"<{tag} {a}/>")
     return "".join(out) + "</svg>"
 
